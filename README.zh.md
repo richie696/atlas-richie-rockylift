@@ -43,7 +43,7 @@ mkdir -p /root/upgrade/scripts
 ```
 
 > 目录名与仓库名一致：`atlas-richie-rockylift`。旧名 `rocky9-upgrade`（脚本集最初只为 9→10 那一跳写的）与 `centos-to-rocky-upgrade` 均为历史遗留。
-> 关键约束：`run-upgrade.sh` 与 `lib/common.sh` 必须放在同一层（脚本用相对路径 source 公共库）。
+> 关键约束：`run-upgrade.sh` 必须在 `scripts/` 的上一层；16 个步骤脚本与 `scripts/lib/` 必须同级放在 `scripts/` 内（步骤脚本用相对路径 source 公共库）。
 
 ### 2. 一条命令跑到底（跨重启续跑）
 
@@ -71,7 +71,7 @@ bash run-upgrade.sh              # 真正执行；到重启点会自己重启
 |---|---|---|
 | 驱动全自动 | `bash run-upgrade.sh` | 常规升级；重启后重复执行同一条命令 |
 | 驱动 + 自动续跑 | 先 `bash run-upgrade.sh --auto-resume [--to N]`，之后重启自动续跑 | 多跳长链路、想少人工干预；失败会自动停用单元并留失败标记，不会无限重启 |
-| 逐步手工 | `bash 10-prepare-el9toel10.sh`、`bash 11-preupgrade-el9toel10.sh` … | 排障、只想做某一跳、想逐步确认 |
+| 逐步手工 | `bash scripts/10-prepare-el9toel10.sh`、`bash scripts/11-preupgrade-el9toel10.sh` … | 排障、只想做某一跳、想逐步确认 |
 
 #### `--auto-resume` 与 `--to` 组合时的目标语义
 
@@ -139,25 +139,25 @@ flowchart TD
 | # | 脚本 | 作用 | 关键产出 |
 |---|---|---|---|
 | — | `run-upgrade.sh` | **通用驱动**：自动判定跳数、预检收敛循环、跨重启续跑、硬门禁 | `logs/run-upgrade.log`、`state.env` |
-| — | `lib/common.sh` | 公共库：日志、版本探测、leapp 判定、目标版本解析、前置校验、重启 | — |
-| — | `lib/mirror.sh` | **镜像测速与切换**：按本机实测速度选最快源，失败自动还原 | `state.env` 的 `MIRROR` |
-| — | `lib/audit.sh` | **审计日志**：结构化事件流、步骤边界、快照与证据留存、时间线汇总 | `audit/audit.log` 等 |
-| 01 | `01-prepare-centos7.sh` | 基线备份 + 探测镜像可达性 + 换 vault 源 + 装 dnf + 升到 7.9.2009 | `backup/<时间戳>/` |
-| 02 | `02-prepare-elevate-el7.sh` | 写 ELevate el7 源，装 leapp / leapp-upgrade / leapp-data-rocky | leapp 可用 |
-| 03 | `03-preupgrade-el7toel8.sh` | 7→8 预检，记录升级前 IP 基线 | `logs/03-preupgrade-el7toel8.out` |
-| 03b | `03b-fix-blockers-el7toel8.sh` | 卸已移除驱动 / 答确认项 / 移除 EL7 第三方包 | 阻断项清零 |
-| 04 | `04-upgrade-el8.sh` | 7→8 升级事务 + 确认引导项 + 重启 | `logs/leapp-upgrade-el8.out` |
-| 05 | `05-verify-el8.sh` | 验证 Rocky 8 + IP 基线比对 | 验收日志 |
-| **06** | **`06-prepare-el8toel9.sh`** | **把 leapp 三件套对齐到唯一自洽组合（8→9 的核心卡点）** | repomap 1.2.1 + 数据流 3.0 |
-| 07 | `07-preupgrade-el8toel9.sh` | 8→9 预检，**目标小版本自动解析** | `logs/07-preupgrade-el8toel9.out` |
-| 07b | `07b-fix-blockers-el8toel9.sh` | 装 vdo / 补 prod-certs / sshd 加注释 / 删 rocky-logos | 阻断项清零 |
-| 08 | `08-upgrade-el9.sh` | 8→9 升级事务 + 重启 | `logs/leapp-upgrade-el9.out` |
-| 09 | `09-verify-el9.sh` | 验证 Rocky 9 + IP 基线比对 | 验收日志 |
-| **10** | **`10-prepare-el9toel10.sh`** | **换 Rocky 官方 el9toel10 栈：修 exclude / 禁 ELevate 源 / 卸 el8toel9 残留** | leapp 0.22.0 + el9toel10 0.25.0 |
-| 11 | `11-preupgrade-el9toel10.sh` | 9→10 预检，**目标小版本自动解析** | `logs/11-preupgrade-el9toel10.out` |
-| 11b | `11b-fix-blockers-el9toel10.sh` | 移 dhclient 遗留配置 / **ifcfg→keyfile（动态识别网卡）** / 卸未签名包 / 清断链 / libdb 评估 | 阻断项清零 |
-| 12 | `12-upgrade-el9toel10.sh` | 9→10 升级事务 + 重启 | `logs/leapp-upgrade-el10.out` |
-| 13 | `13-verify-el10.sh` | 验证 Rocky 10 + 清理三处遗留（并包残留 / 畸形源文件 / 失效 leapp 栈） | 验收日志 |
+| — | `scripts/lib/common.sh` | 公共库：日志、版本探测、leapp 判定、目标版本解析、前置校验、重启 | — |
+| — | `scripts/lib/mirror.sh` | **镜像测速与切换**：按本机实测速度选最快源，失败自动还原 | `state.env` 的 `MIRROR` |
+| — | `scripts/lib/audit.sh` | **审计日志**：结构化事件流、步骤边界、快照与证据留存、时间线汇总 | `audit/audit.log` 等 |
+| 01 | `scripts/01-prepare-centos7.sh` | 基线备份 + 探测镜像可达性 + 换 vault 源 + 装 dnf + 升到 7.9.2009 | `backup/<时间戳>/` |
+| 02 | `scripts/02-prepare-elevate-el7.sh` | 写 ELevate el7 源，装 leapp / leapp-upgrade / leapp-data-rocky | leapp 可用 |
+| 03 | `scripts/03-preupgrade-el7toel8.sh` | 7→8 预检，记录升级前 IP 基线 | `logs/03-preupgrade-el7toel8.out` |
+| 03b | `scripts/03b-fix-blockers-el7toel8.sh` | 卸已移除驱动 / 答确认项 / 移除 EL7 第三方包 | 阻断项清零 |
+| 04 | `scripts/04-upgrade-el8.sh` | 7→8 升级事务 + 确认引导项 + 重启 | `logs/leapp-upgrade-el8.out` |
+| 05 | `scripts/05-verify-el8.sh` | 验证 Rocky 8 + IP 基线比对 | 验收日志 |
+| **06** | **`scripts/06-prepare-el8toel9.sh`** | **把 leapp 三件套对齐到唯一自洽组合（8→9 的核心卡点）** | repomap 1.2.1 + 数据流 3.0 |
+| 07 | `scripts/07-preupgrade-el8toel9.sh` | 8→9 预检，**目标小版本自动解析** | `logs/07-preupgrade-el8toel9.out` |
+| 07b | `scripts/07b-fix-blockers-el8toel9.sh` | 装 vdo / 补 prod-certs / sshd 加注释 / 删 rocky-logos | 阻断项清零 |
+| 08 | `scripts/08-upgrade-el9.sh` | 8→9 升级事务 + 重启 | `logs/leapp-upgrade-el9.out` |
+| 09 | `scripts/09-verify-el9.sh` | 验证 Rocky 9 + IP 基线比对 | 验收日志 |
+| **10** | **`scripts/10-prepare-el9toel10.sh`** | **换 Rocky 官方 el9toel10 栈：修 exclude / 禁 ELevate 源 / 卸 el8toel9 残留** | leapp 0.22.0 + el9toel10 0.25.0 |
+| 11 | `scripts/11-preupgrade-el9toel10.sh` | 9→10 预检，**目标小版本自动解析** | `logs/11-preupgrade-el9toel10.out` |
+| 11b | `scripts/11b-fix-blockers-el9toel10.sh` | 移 dhclient 遗留配置 / **ifcfg→keyfile（动态识别网卡）** / 卸未签名包 / 清断链 / libdb 评估 | 阻断项清零 |
+| 12 | `scripts/12-upgrade-el9toel10.sh` | 9→10 升级事务 + 重启 | `logs/leapp-upgrade-el10.out` |
+| 13 | `scripts/13-verify-el10.sh` | 验证 Rocky 10 + 清理三处遗留（并包残留 / 畸形源文件 / 失效 leapp 栈） | 验收日志 |
 
 ## 🧩 关键技术决策
 
@@ -167,7 +167,7 @@ flowchart TD
 |---|---|---|
 | `run-upgrade.sh` | 判定当前处于哪一跳、预检收敛循环、跨重启续跑、统一重启、失败硬停 | 升级链路的难点不在任何单条命令，而在于「现在该做哪一步」和「什么时候能重启」。把这些判断集中在一处，步骤脚本就退化成幂等的单一动作 |
 | `01`~`13` | 各自只做一件事，日志各自落盘 | 排障时能只重跑某一步；驱动出问题时也能退回手工逐步执行，不至于整套作废 |
-| `lib/common.sh` | 版本探测、leapp 判定、目标版本解析、IP 基线、重启 | 判定逻辑如果散落在每个脚本里，必然出现「04 检查 Errors、07 检查别的」这种不一致；上一轮的门禁空转就是这么来的 |
+| `scripts/lib/common.sh` | 版本探测、leapp 判定、目标版本解析、IP 基线、重启 | 判定逻辑如果散落在每个脚本里，必然出现「04 检查 Errors、07 检查别的」这种不一致；上一轮的门禁空转就是这么来的 |
 
 ### 2. leapp 的门禁依据是标准输出，不是报告文件
 
@@ -191,7 +191,7 @@ leapp 只把汇总行 `Errors:` / `Inhibitors:` 打印到标准输出（`leapp/u
 | 镜像上真的存在 | curl 探测**本机当前生效的发行版源**上 `<ver>/BaseOS/x86_64/os/repodata/repomd.xml` 返回 200（官方源兜底） | 老小版本会被下架，表里有不代表现在还拉得到 |
 | 都没命中 | — | 才带 `LEAPP_DEVEL_TARGET_RELEASE` + `LEAPP_UNSUPPORTED=1` |
 
-探测源必须跟随本机生效源：06 已用 `lib/mirror.sh` 把 Rocky 源切到实测最快的镜像，升级事务也从这些源取包；**在另一个源上探测到 200，不代表事务取得到包**。
+探测源必须跟随本机生效源：06 已用 `scripts/lib/mirror.sh` 把 Rocky 源切到实测最快的镜像，升级事务也从这些源取包；**在另一个源上探测到 200，不代表事务取得到包**。
 
 #### 实测结论（2026-12-04）
 
@@ -317,7 +317,7 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 
 | # | 缺陷 | 后果 | 修法 |
 |---|---|---|---|
-| 1 | 03 / 07 / 08 / 11 / 12 的门禁 grep 的是 `leapp-report.txt` 里的 `Errors:` / `Inhibitors:` 行 | 报告文件里没有这两行，门禁空转，预检从不真正把关 | 统一改用 `lib/common.sh` 的 `leapp_gate()`：主读标准输出日志，报告正文兜底 |
+| 1 | 03 / 07 / 08 / 11 / 12 的门禁 grep 的是 `leapp-report.txt` 里的 `Errors:` / `Inhibitors:` 行 | 报告文件里没有这两行，门禁空转，预检从不真正把关 | 统一改用 `scripts/lib/common.sh` 的 `leapp_gate()`：主读标准输出日志，报告正文兜底 |
 | 2 | 04 只检查 Errors 不检查 Inhibitors | 有 inhibitor 也能进升级事务 | 改用统一 `leapp_gate` |
 | 3 | 11b 写死 `ifcfg-ens192` | 多网卡机器漏迁，升级后丢 IP | 遍历全部 `ifcfg-*`（跳过 lo）+ 比对完整 IP 集合 |
 | 4 | 13 写死 `ip -4 addr show ens192` | 漏检其他接口 | 列出全部接口 + 与升级前 IP 基线比对 |
@@ -333,7 +333,7 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 | 14 | 13.9 卸载 leapp 前没摘 `dnf.conf` 的 exclude，且包名列表漏了 el10 依赖包 | 第三跳的 leapp 在升级事务里把 `exclude=leapp-upgrade-el9toel10,leapp,python3-leapp,...` 写了回去，`dnf remove` 被整体过滤 → `All matches were filtered out by exclude filtering` → `Nothing to do`；leapp 命令留在系统上不可用，而 13 只 `log_warn` 仍返回 rc=0 | 卸载前先把 exclude 行改回 `exclude=snactor`（与 06 / 10 一致）；包名补 `leapp-deps-el10` / `leapp-repository-deps-el10`；卸载后打印 `rpm -qa | grep leapp` 便于核对 |
 | 15 | `--auto-resume` 续跑单元只 `enable`、没有任何 `disable` 逻辑 | 日志声称「驱动失败时会停用该单元」，实际不会；成功跑完 05/09/13 后单元仍 enabled，之后每次重启都重复执行 | 单元加 `ExecStopPost=/usr/bin/systemctl disable rocky-upgrade-resume.service`：续跑结束（成功或失败）即失效；而 04/08/12 触发升级事务重启时服务被系统杀掉、`ExecStopPost` 不执行，单元保持 enabled 正好让重启后续跑继续。**该修法已被 #18 推翻并取代** |
 | 16 | 01 的 `yum update -y 2>&1 \| tail -8` | 管道把 yum 的退出码换成 `tail` 的，事务失败不会让本步失败；唯一兜底是「版本是否 7.9」断言，而幂等重跑时版本本来就是 7.9，源坏了也会静默通过 | 改为退出码 + 输出里的 `Error`/`Failed` 行 + 版本断言三重判定，全量输出留档 `logs/01-yum-update.log`，并写 `yum_update` 审计事件 |
-| 17 | 05 / 09 / 13 的服务检查只打印 `systemctl is-active` 与 failed units 计数 | 验证步骤不参与放行判定，等于没把关；且 `chronyd` 在 Rocky 9/10 上显示 inactive 的真因是 **chrony 包未安装**，会被误读成服务故障 | 新增 `lib/common.sh` 的 `service_gate()`：必查服务（sshd / NetworkManager）必须 active；单元不存在（包未安装）跳过并提示；可选服务非 active 只告警；`systemctl --failed` 必须为 0；结果写 `service_gate` 审计事件。05/09/13 改为 `service_gate ... \|\| die` |
+| 17 | 05 / 09 / 13 的服务检查只打印 `systemctl is-active` 与 failed units 计数 | 验证步骤不参与放行判定，等于没把关；且 `chronyd` 在 Rocky 9/10 上显示 inactive 的真因是 **chrony 包未安装**，会被误读成服务故障 | 新增 `scripts/lib/common.sh` 的 `service_gate()`：必查服务（sshd / NetworkManager）必须 active；单元不存在（包未安装）跳过并提示；可选服务非 active 只告警；`systemctl --failed` 必须为 0；结果写 `service_gate` 审计事件。05/09/13 改为 `service_gate ... \|\| die` |
 | 18 | 沿用 #15 的 `ExecStopPost` 自我禁用 | systemd 停掉一个**仍在 activating** 的 oneshot 时照样执行 `ExecStopPost`（真机探针实测 + systemd v257 `service_enter_signal()` 源码：STOP_SIGTERM / STOP_SIGKILL 分支直接 `service_enter_stop_post()`，`service.c` 里没有任何关机豁免）。于是 04/08/12 触发升级事务重启时单元被 disable，**下一次启动不再续跑**，多跳链在第一跳之后就断了 | 单元去掉 `ExecStopPost`；禁用改由驱动显式完成：到达目标大版本并跑完 05/09/13 后 `systemctl disable` 并写 `resume_unit_disabled` 审计事件；失败仍由 `on_exit` 停用；重启路径（`REBOOTING=1`）保持 enabled |
 
 ---
@@ -384,14 +384,14 @@ grep 'event=step_end' /root/upgrade/audit/audit.log | grep -v 'rc=0'
 单条事件形如：
 
 ```
-2026-12-04T11:35:07+0800|sid=20261204-113504-84442|step=10-prepare-el9toel10.sh|event=mirror|kind=rocky|ver=9.9|label=aliyun|prefix=https://mirrors.aliyun.com/rockylinux|kbps=5120|verify=makecache_ok
+2026-12-04T11:35:07+0800|sid=20261204-113504-84442|step=scripts/10-prepare-el9toel10.sh|event=mirror|kind=rocky|ver=9.9|label=aliyun|prefix=https://mirrors.aliyun.com/rockylinux|kbps=5120|verify=makecache_ok
 ```
 
 ---
 
 ## ⚡ 最快源切换
 
-`lib/mirror.sh` 负责「按本机实测速度选源」，被 `lib/common.sh` 末尾 source，所有步骤脚本自动可用。
+`scripts/lib/mirror.sh` 负责「按本机实测速度选源」，被 `scripts/lib/common.sh` 末尾 source，所有步骤脚本自动可用。
 
 ### 候选清单（每个都实测过 repomd.xml 返回 200）
 
@@ -412,11 +412,11 @@ grep 'event=step_end' /root/upgrade/audit/audit.log | grep -v 'rc=0'
 
 ### 下一跳目标版本校验（06 / 10 传入下一跳大版本）
 
-选源时只探测**当前版本**是不够的。升级事务不会去别的源取包：leapp 用 `--releasever <target>` 复用 `/etc/yum.repos.d` 里同一份源文件（`libraries/dnfplugin.py`），而 `lib/mirror.sh` 写进去的 `baseurl` 保留 `$releasever`，所以事务取目标包走的就是 `mirror_switch_rocky` 选中的那个镜像。
+选源时只探测**当前版本**是不够的。升级事务不会去别的源取包：leapp 用 `--releasever <target>` 复用 `/etc/yum.repos.d` 里同一份源文件（`libraries/dnfplugin.py`），而 `scripts/lib/mirror.sh` 写进去的 `baseurl` 保留 `$releasever`，所以事务取目标包走的就是 `mirror_switch_rocky` 选中的那个镜像。
 
 后果（实测，不是理论风险）：2026-12-04 在测试机上探测，Rocky 9 的 9.0~9.8 在阿里云与 `dl.rockylinux.org` 的 BaseOS repomd **全部返回 404**，只剩 9.9；同期 8.10 与 8 两个路径都返回 200。只要被选中的镜像只保留当前版本、没有目标版本，升级事务就会在**目标用户空间构建阶段**抓不到包，而 `resolve_target_release` 的官方源兜底救不了 —— 事务不会去官方源取包。
 
-判定口径与 `resolve_target_release`（`lib/common.sh`）保持一致：
+判定口径与 `resolve_target_release`（`scripts/lib/common.sh`）保持一致：
 
 | 步骤 | 规则 |
 |---|---|
@@ -432,11 +432,11 @@ grep 'event=step_end' /root/upgrade/audit/audit.log | grep -v 'rc=0'
 | `next_hop_missing_on_mirror` | 官方源有该版本、候选镜像没有 → 选中它事务必然抓不到包 |
 | `no_next_hop_release` | 候选镜像与官方源都没有任何可用的下一跳版本 |
 
-调用点：`06-prepare-el8toel9.sh` 传 `9`、`10-prepare-el9toel10.sh` 传 `10`（`mirror_switch_rocky "$OS_VERSION_ID" <下一跳大版本>`）。
+调用点：`scripts/06-prepare-el8toel9.sh` 传 `9`、`scripts/10-prepare-el9toel10.sh` 传 `10`（`mirror_switch_rocky "$OS_VERSION_ID" <下一跳大版本>`）。
 
 边界：
 
-- **不传**下一跳大版本时行为与改动前完全一致，因此 `01-prepare-centos7.sh` 的 CentOS 7 vault 选源不受任何影响；
+- **不传**下一跳大版本时行为与改动前完全一致，因此 `scripts/01-prepare-centos7.sh` 的 CentOS 7 vault 选源不受任何影响；
 - `MIRROR_OVERRIDE` 是人工显式指定镜像的通道，**不参与**该校验（要自行确认该镜像上有目标版本）；
 - 既有安全边界不变：整目录备份 `/etc/yum.repos.d`、切换后 `makecache` 校验、失败还原并试下一个、全部失败还原并告警、`baseurl` 保留 `$releasever` 与 `$basearch`、只改可识别 id 的发行版仓库段且不动 `gpgkey` 与第三方源。
 
@@ -481,9 +481,9 @@ grep 'event=step_end' /root/upgrade/audit/audit.log | grep -v 'rc=0'
 | 全部脚本语法 | ✅ `bash -n` 全部通过 |
 | 驱动 `run-upgrade.sh` + 重写后的步骤脚本 | ✅ **2026-12-04 在测试机上端到端跑通三跳**：CentOS 7.5.1804 → Rocky 8.10 → Rocky 9.9 → Rocky 10.3，全程逐跳核对 |
 | `--auto-resume` systemd 单元 | ⚠️ 端到端未在真机验证（需 CentOS 7 起点重跑全链）。但它的自我禁用机制已在真机证伪并修正：探针实测 + systemd v257 源码证明「升级重启时 ExecStopPost 不执行」的假设不成立，现改为驱动显式 disable（见缺陷 #18） |
-| `lib/mirror.sh` 测速与切换 | ✅ 真机生效多次：CentOS 7 选中 tencent（1692 KB/s）、Rocky 8.10 选中 aliyun（13562 KB/s）与 tencent（7366 / 11976 KB/s）、Rocky 9.9 选中 tencent（3020 KB/s）、Rocky 10.3 选中 tencent（4820 KB/s），均通过 `makecache` 校验 |
-| `lib/mirror.sh` 下一跳目标版本校验（`mirror_reject`） | ✅ **第三跳真机生效**：日志「下一跳校验已启用：候选必须在 Rocky 10 目标版本的 BaseOS repomd 上返回 200」+「tencent 下一跳 Rocky 10 目标版本 10.3 可取（BaseOS repomd 200）」。本轮所有候选都通过，未产生 `mirror_reject` 事件 |
-| `lib/audit.sh` 审计层 | ✅ 已在全链真机跑通：386 条事件、7 份快照（`pre-el7`×3 / `post-el8` / `post-el9` / `post-el10`×2）、11 份证据；步骤边界、门禁、选源、目标版本解析、IP 基线比对全部留痕 |
+| `scripts/lib/mirror.sh` 测速与切换 | ✅ 真机生效多次：CentOS 7 选中 tencent（1692 KB/s）、Rocky 8.10 选中 aliyun（13562 KB/s）与 tencent（7366 / 11976 KB/s）、Rocky 9.9 选中 tencent（3020 KB/s）、Rocky 10.3 选中 tencent（4820 KB/s），均通过 `makecache` 校验 |
+| `scripts/lib/mirror.sh` 下一跳目标版本校验（`mirror_reject`） | ✅ **第三跳真机生效**：日志「下一跳校验已启用：候选必须在 Rocky 10 目标版本的 BaseOS repomd 上返回 200」+「tencent 下一跳 Rocky 10 目标版本 10.3 可取（BaseOS repomd 200）」。本轮所有候选都通过，未产生 `mirror_reject` 事件 |
+| `scripts/lib/audit.sh` 审计层 | ✅ 已在全链真机跑通：386 条事件、7 份快照（`pre-el7`×3 / `post-el8` / `post-el9` / `post-el10`×2）、11 份证据；步骤边界、门禁、选源、目标版本解析、IP 基线比对全部留痕 |
 
 复现前建议先 `bash run-upgrade.sh --status` 和 `--dry-run` 各看一遍，再正式执行。
 

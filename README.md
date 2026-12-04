@@ -43,7 +43,7 @@ mkdir -p /root/upgrade/scripts
 ```
 
 > The directory name matches the repository name: `atlas-richie-rockylift`. The old names `rocky9-upgrade` (the script set was originally written only for the 9→10 hop) and `centos-to-rocky-upgrade` are both historical leftovers.
-> Key constraint: `run-upgrade.sh` and `lib/common.sh` must sit on the same level (the scripts source the common library by relative path).
+> Key constraint: `run-upgrade.sh` must stay one level above `scripts/`; the 16 step scripts and `scripts/lib/` must stay siblings inside `scripts/` (the step scripts source the common library by relative path).
 
 ### 2. One command all the way (resuming across reboots)
 
@@ -71,7 +71,7 @@ bash run-upgrade.sh              # actually execute; it reboots by itself at the
 |---|---|---|
 | Fully automatic driver | `bash run-upgrade.sh` | Regular upgrade; re-run the same command after the reboot |
 | Driver + auto-resume | First `bash run-upgrade.sh --auto-resume [--to N]`, then reboots resume automatically | Long multi-hop chains, wanting less manual intervention; on failure the unit is disabled automatically and a failure marker is left, so there is no infinite reboot loop |
-| Step by step manually | `bash 10-prepare-el9toel10.sh`, `bash 11-preupgrade-el9toel10.sh` … | Troubleshooting, only wanting to do one hop, wanting to confirm step by step |
+| Step by step manually | `bash scripts/10-prepare-el9toel10.sh`, `bash scripts/11-preupgrade-el9toel10.sh` … | Troubleshooting, only wanting to do one hop, wanting to confirm step by step |
 
 #### Target semantics when `--auto-resume` is combined with `--to`
 
@@ -139,25 +139,25 @@ Every time the driver starts it decides the next step by the **actual state of t
 | # | Script | Effect | Key output |
 |---|---|---|---|
 | — | `run-upgrade.sh` | **Generic driver**: automatically determines the hop count, the preupgrade convergence loop, resuming across reboots, hard gates | `logs/run-upgrade.log`, `state.env` |
-| — | `lib/common.sh` | Common library: logging, version detection, leapp determination, target version resolution, preflight checks, reboots | — |
-| — | `lib/mirror.sh` | **Mirror speed test and switching**: selects the fastest source by the speed measured on this machine, restores automatically on failure | `MIRROR` in `state.env` |
-| — | `lib/audit.sh` | **Audit log**: structured event stream, step boundaries, snapshot and evidence retention, timeline summary | `audit/audit.log` and the like |
-| 01 | `01-prepare-centos7.sh` | Baseline backup + probe of the mirror reachability + switch to the vault source + install dnf + upgrade to 7.9.2009 | `backup/<timestamp>/` |
-| 02 | `02-prepare-elevate-el7.sh` | Write the ELevate el7 source, install leapp / leapp-upgrade / leapp-data-rocky | leapp available |
-| 03 | `03-preupgrade-el7toel8.sh` | 7→8 preupgrade, records the pre-upgrade IP baseline | `logs/03-preupgrade-el7toel8.out` |
-| 03b | `03b-fix-blockers-el7toel8.sh` | Uninstall removed drivers / answer the confirmation items / remove EL7 third-party packages | Blockers cleared |
-| 04 | `04-upgrade-el8.sh` | 7→8 upgrade transaction + confirm the boot entry + reboot | `logs/leapp-upgrade-el8.out` |
-| 05 | `05-verify-el8.sh` | Verify Rocky 8 + compare against the IP baseline | Acceptance log |
-| **06** | **`06-prepare-el8toel9.sh`** | **Align the leapp trio to the only self-consistent combination (the core blocker of 8→9)** | repomap 1.2.1 + data stream 3.0 |
-| 07 | `07-preupgrade-el8toel9.sh` | 8→9 preupgrade, **the target minor version is resolved automatically** | `logs/07-preupgrade-el8toel9.out` |
-| 07b | `07b-fix-blockers-el8toel9.sh` | Install vdo / add prod-certs / comment out in sshd / delete rocky-logos | Blockers cleared |
-| 08 | `08-upgrade-el9.sh` | 8→9 upgrade transaction + reboot | `logs/leapp-upgrade-el9.out` |
-| 09 | `09-verify-el9.sh` | Verify Rocky 9 + compare against the IP baseline | Acceptance log |
-| **10** | **`10-prepare-el9toel10.sh`** | **Switch to Rocky's official el9toel10 stack: fix the exclude / disable the ELevate source / remove the el8toel9 leftovers** | leapp 0.22.0 + el9toel10 0.25.0 |
-| 11 | `11-preupgrade-el9toel10.sh` | 9→10 preupgrade, **the target minor version is resolved automatically** | `logs/11-preupgrade-el9toel10.out` |
-| 11b | `11b-fix-blockers-el9toel10.sh` | Move away the dhclient leftover config / **ifcfg→keyfile (interface detected dynamically)** / uninstall unsigned packages / clean up broken links / assess libdb | Blockers cleared |
-| 12 | `12-upgrade-el9toel10.sh` | 9→10 upgrade transaction + reboot | `logs/leapp-upgrade-el10.out` |
-| 13 | `13-verify-el10.sh` | Verify Rocky 10 + clean up three leftovers (leftover bundled packages / malformed source files / an invalid leapp stack) | Acceptance log |
+| — | `scripts/lib/common.sh` | Common library: logging, version detection, leapp determination, target version resolution, preflight checks, reboots | — |
+| — | `scripts/lib/mirror.sh` | **Mirror speed test and switching**: selects the fastest source by the speed measured on this machine, restores automatically on failure | `MIRROR` in `state.env` |
+| — | `scripts/lib/audit.sh` | **Audit log**: structured event stream, step boundaries, snapshot and evidence retention, timeline summary | `audit/audit.log` and the like |
+| 01 | `scripts/01-prepare-centos7.sh` | Baseline backup + probe of the mirror reachability + switch to the vault source + install dnf + upgrade to 7.9.2009 | `backup/<timestamp>/` |
+| 02 | `scripts/02-prepare-elevate-el7.sh` | Write the ELevate el7 source, install leapp / leapp-upgrade / leapp-data-rocky | leapp available |
+| 03 | `scripts/03-preupgrade-el7toel8.sh` | 7→8 preupgrade, records the pre-upgrade IP baseline | `logs/03-preupgrade-el7toel8.out` |
+| 03b | `scripts/03b-fix-blockers-el7toel8.sh` | Uninstall removed drivers / answer the confirmation items / remove EL7 third-party packages | Blockers cleared |
+| 04 | `scripts/04-upgrade-el8.sh` | 7→8 upgrade transaction + confirm the boot entry + reboot | `logs/leapp-upgrade-el8.out` |
+| 05 | `scripts/05-verify-el8.sh` | Verify Rocky 8 + compare against the IP baseline | Acceptance log |
+| **06** | **`scripts/06-prepare-el8toel9.sh`** | **Align the leapp trio to the only self-consistent combination (the core blocker of 8→9)** | repomap 1.2.1 + data stream 3.0 |
+| 07 | `scripts/07-preupgrade-el8toel9.sh` | 8→9 preupgrade, **the target minor version is resolved automatically** | `logs/07-preupgrade-el8toel9.out` |
+| 07b | `scripts/07b-fix-blockers-el8toel9.sh` | Install vdo / add prod-certs / comment out in sshd / delete rocky-logos | Blockers cleared |
+| 08 | `scripts/08-upgrade-el9.sh` | 8→9 upgrade transaction + reboot | `logs/leapp-upgrade-el9.out` |
+| 09 | `scripts/09-verify-el9.sh` | Verify Rocky 9 + compare against the IP baseline | Acceptance log |
+| **10** | **`scripts/10-prepare-el9toel10.sh`** | **Switch to Rocky's official el9toel10 stack: fix the exclude / disable the ELevate source / remove the el8toel9 leftovers** | leapp 0.22.0 + el9toel10 0.25.0 |
+| 11 | `scripts/11-preupgrade-el9toel10.sh` | 9→10 preupgrade, **the target minor version is resolved automatically** | `logs/11-preupgrade-el9toel10.out` |
+| 11b | `scripts/11b-fix-blockers-el9toel10.sh` | Move away the dhclient leftover config / **ifcfg→keyfile (interface detected dynamically)** / uninstall unsigned packages / clean up broken links / assess libdb | Blockers cleared |
+| 12 | `scripts/12-upgrade-el9toel10.sh` | 9→10 upgrade transaction + reboot | `logs/leapp-upgrade-el10.out` |
+| 13 | `scripts/13-verify-el10.sh` | Verify Rocky 10 + clean up three leftovers (leftover bundled packages / malformed source files / an invalid leapp stack) | Acceptance log |
 
 ## 🧩 Key technical decisions
 
@@ -167,7 +167,7 @@ Every time the driver starts it decides the next step by the **actual state of t
 |---|---|---|
 | `run-upgrade.sh` | Decides which hop it is on, the preupgrade convergence loop, resuming across reboots, unified reboots, hard stop on failure | The hard part of the upgrade chain is not any single command, but "which step to do now" and "when it is safe to reboot". Concentrating those decisions in one place reduces the step scripts to idempotent single actions |
 | `01`~`13` | Each does exactly one thing, each writes its own log | During troubleshooting you can re-run just one step; if the driver breaks you can fall back to manual step-by-step execution instead of losing the whole set |
-| `lib/common.sh` | Version detection, leapp determination, target version resolution, IP baseline, reboots | If the decision logic is scattered across every script, inconsistencies like "04 checks Errors, 07 checks something else" inevitably appear; the gate idling of the previous round came about exactly that way |
+| `scripts/lib/common.sh` | Version detection, leapp determination, target version resolution, IP baseline, reboots | If the decision logic is scattered across every script, inconsistencies like "04 checks Errors, 07 checks something else" inevitably appear; the gate idling of the previous round came about exactly that way |
 
 ### 2. The gate basis of leapp is the standard output, not the report file
 
@@ -191,7 +191,7 @@ The three rules of `resolve_target_release()`:
 | It really exists on the mirror | curl probing `<ver>/BaseOS/x86_64/os/repodata/repomd.xml` on the **distribution source currently in effect on this machine** returns 200 (official source as fallback) | Old minor versions get delisted; being in the table does not mean it can still be fetched |
 | Neither hits | — | Only then pass `LEAPP_DEVEL_TARGET_RELEASE` + `LEAPP_UNSUPPORTED=1` |
 
-The probing source must follow the source currently in effect on this machine: 06 has already used `lib/mirror.sh` to switch the Rocky source to the mirror that measured fastest, and the upgrade transaction also fetches its packages from those sources; **getting a 200 on a different source does not mean the transaction can fetch the packages**.
+The probing source must follow the source currently in effect on this machine: 06 has already used `scripts/lib/mirror.sh` to switch the Rocky source to the mirror that measured fastest, and the upgrade transaction also fetches its packages from those sources; **getting a 200 on a different source does not mean the transaction can fetch the packages**.
 
 #### Measured conclusions (2026-12-04)
 
@@ -317,7 +317,7 @@ After each hop ends, the driver automatically runs the corresponding verificatio
 
 | # | Defect | Consequence | Fix |
 |---|---|---|---|
-| 1 | The gates of 03 / 07 / 08 / 11 / 12 grep the `Errors:` / `Inhibitors:` lines in `leapp-report.txt` | Those two lines are not in the report file, so the gate idles and the preupgrade never really gates anything | Uniformly switch to `leapp_gate()` in `lib/common.sh`: read the standard output log as the primary source, fall back to the report body |
+| 1 | The gates of 03 / 07 / 08 / 11 / 12 grep the `Errors:` / `Inhibitors:` lines in `leapp-report.txt` | Those two lines are not in the report file, so the gate idles and the preupgrade never really gates anything | Uniformly switch to `leapp_gate()` in `scripts/lib/common.sh`: read the standard output log as the primary source, fall back to the report body |
 | 2 | 04 only checks Errors, not Inhibitors | An upgrade transaction can start even with an inhibitor | Switch to the unified `leapp_gate` |
 | 3 | 11b hardcodes `ifcfg-ens192` | Multi-NIC machines miss the migration and lose their IP after the upgrade | Iterate over all `ifcfg-*` (skipping lo) + compare the complete IP set |
 | 4 | 13 hardcodes `ip -4 addr show ens192` | The other interfaces are not checked | List all interfaces + compare against the pre-upgrade IP baseline |
@@ -333,7 +333,7 @@ After each hop ends, the driver automatically runs the corresponding verificatio
 | 14 | Before uninstalling leapp, 13.9 does not remove the exclude from `dnf.conf`, and the package name list misses the el10 dependency packages | The leapp of the third hop wrote `exclude=leapp-upgrade-el9toel10,leapp,python3-leapp,...` back during the upgrade transaction, so `dnf remove` is filtered out as a whole → `All matches were filtered out by exclude filtering` → `Nothing to do`; the leapp command stays on the system and is unusable, while 13 only does `log_warn` and still returns rc=0 | Change the exclude line back to `exclude=snactor` before the uninstall (consistent with 06 / 10); add `leapp-deps-el10` / `leapp-repository-deps-el10` to the package names; after the uninstall, print `rpm -qa | grep leapp` for easy verification |
 | 15 | The `--auto-resume` resume unit only does `enable` and has no `disable` logic at all | The log claims "the unit will be disabled when the driver fails", but it does not happen; after 05/09/13 succeed the unit is still enabled and runs again on every subsequent reboot | Add `ExecStopPost=/usr/bin/systemctl disable rocky-upgrade-resume.service` to the unit: it becomes ineffective as soon as the resume ends (success or failure); and when 04/08/12 trigger the upgrade transaction reboot the service is killed by the system and `ExecStopPost` does not execute, so keeping the unit enabled is exactly what lets the resume continue after the reboot. **This fix was overturned and replaced by #18** |
 | 16 | 01's `yum update -y 2>&1 | tail -8` | The pipe replaces yum's exit code with `tail`'s, so a failed transaction does not fail the step; the only fallback is the "is the version 7.9" assertion, and on an idempotent re-run the version is 7.9 anyway, so a broken source also passes silently | Change it to a triple judgement of the exit code + the `Error`/`Failed` lines in the output + the version assertion, archive the full output as `logs/01-yum-update.log`, and write a `yum_update` audit event |
-| 17 | The service checks of 05 / 09 / 13 only print `systemctl is-active` and the count of failed units | The verification step takes no part in the pass/fail decision, which is the same as no gate at all; and the real reason `chronyd` shows inactive on Rocky 9/10 is that **the chrony package is not installed**, which is easily misread as a service failure | Add `service_gate()` to `lib/common.sh`: the mandatory services (sshd / NetworkManager) must be active; a unit that does not exist (package not installed) is skipped with a hint; optional services that are not active only warn; `systemctl --failed` must be 0; the result is written as a `service_gate` audit event. 05/09/13 change to `service_gate ... || die` |
+| 17 | The service checks of 05 / 09 / 13 only print `systemctl is-active` and the count of failed units | The verification step takes no part in the pass/fail decision, which is the same as no gate at all; and the real reason `chronyd` shows inactive on Rocky 9/10 is that **the chrony package is not installed**, which is easily misread as a service failure | Add `service_gate()` to `scripts/lib/common.sh`: the mandatory services (sshd / NetworkManager) must be active; a unit that does not exist (package not installed) is skipped with a hint; optional services that are not active only warn; `systemctl --failed` must be 0; the result is written as a `service_gate` audit event. 05/09/13 change to `service_gate ... || die` |
 | 18 | Reusing the self-disabling `ExecStopPost` of #15 | systemd still executes `ExecStopPost` when it stops a oneshot that is **still activating** (measured by a probe on the real machine + the systemd v257 `service_enter_signal()` source: the STOP_SIGTERM / STOP_SIGKILL branches go straight to `service_enter_stop_post()`, and `service.c` has no shutdown exemption at all). So when 04/08/12 trigger the upgrade transaction reboot the unit gets disabled and **the next boot no longer resumes**, and the multi-hop chain breaks right after the first hop | Remove `ExecStopPost` from the unit; the disabling is now done explicitly by the driver: after the target major version is reached and 05/09/13 have run, `systemctl disable` is executed and a `resume_unit_disabled` audit event is written; failures are still disabled by `on_exit`; the reboot path (`REBOOTING=1`) keeps it enabled |
 
 ---
@@ -384,14 +384,14 @@ grep 'event=step_end' /root/upgrade/audit/audit.log | grep -v 'rc=0'
 A single event looks like:
 
 ```
-2026-12-04T11:35:07+0800|sid=20261204-113504-84442|step=10-prepare-el9toel10.sh|event=mirror|kind=rocky|ver=9.9|label=aliyun|prefix=https://mirrors.aliyun.com/rockylinux|kbps=5120|verify=makecache_ok
+2026-12-04T11:35:07+0800|sid=20261204-113504-84442|step=scripts/10-prepare-el9toel10.sh|event=mirror|kind=rocky|ver=9.9|label=aliyun|prefix=https://mirrors.aliyun.com/rockylinux|kbps=5120|verify=makecache_ok
 ```
 
 ---
 
 ## ⚡ Fastest mirror switch
 
-`lib/mirror.sh` takes care of "selecting the source by the speed measured on this machine". It is sourced at the end of `lib/common.sh`, so every step script can use it automatically.
+`scripts/lib/mirror.sh` takes care of "selecting the source by the speed measured on this machine". It is sourced at the end of `scripts/lib/common.sh`, so every step script can use it automatically.
 
 ### Candidate list (each one was measured with repomd.xml returning 200)
 
@@ -412,11 +412,11 @@ Already excluded: `vault.centos.org` (measured 403); Tsinghua's Rocky mirror (bo
 
 ### Next-hop target version validation (06 / 10 pass in the next-hop major version)
 
-Probing only the **current version** when selecting a source is not enough. The upgrade transaction does not fetch packages from another source: leapp uses `--releasever <target>` to reuse the same source files under `/etc/yum.repos.d` (`libraries/dnfplugin.py`), and the `baseurl` written by `lib/mirror.sh` keeps `$releasever`, so the mirror the transaction uses to fetch the target packages is exactly the one selected by `mirror_switch_rocky`.
+Probing only the **current version** when selecting a source is not enough. The upgrade transaction does not fetch packages from another source: leapp uses `--releasever <target>` to reuse the same source files under `/etc/yum.repos.d` (`libraries/dnfplugin.py`), and the `baseurl` written by `scripts/lib/mirror.sh` keeps `$releasever`, so the mirror the transaction uses to fetch the target packages is exactly the one selected by `mirror_switch_rocky`.
 
 Consequence (measured, not a theoretical risk): probing on the test machine on 2026-12-04, the BaseOS repomd of Rocky's 9.0~9.8 **all return 404** on Aliyun and on `dl.rockylinux.org`, and only 9.9 is left; at the same time both the 8.10 and the 8 paths return 200. As soon as the selected mirror keeps only the current version and has no target version, the upgrade transaction will fail to fetch packages during the **target user space build phase**, and the official source fallback of `resolve_target_release` cannot save it — the transaction does not fetch packages from the official source.
 
-The decision criteria are kept consistent with `resolve_target_release` (`lib/common.sh`):
+The decision criteria are kept consistent with `resolve_target_release` (`scripts/lib/common.sh`):
 
 | Step | Rule |
 |---|---|
@@ -432,11 +432,11 @@ Fields of the `mirror_reject` event: `label` / `prefix` / `ver` (the version tha
 | `next_hop_missing_on_mirror` | The official source has that version but the candidate mirror does not → selecting it means the transaction can never fetch the packages |
 | `no_next_hop_release` | Neither the candidate mirror nor the official source has any usable next-hop version |
 
-Call sites: `06-prepare-el8toel9.sh` passes `9`, `10-prepare-el9toel10.sh` passes `10` (`mirror_switch_rocky "$OS_VERSION_ID" <next-hop major version>`).
+Call sites: `scripts/06-prepare-el8toel9.sh` passes `9`, `scripts/10-prepare-el9toel10.sh` passes `10` (`mirror_switch_rocky "$OS_VERSION_ID" <next-hop major version>`).
 
 Boundaries:
 
-- When the next-hop major version is **not passed**, the behaviour is exactly the same as before the change, so the CentOS 7 vault source selection of `01-prepare-centos7.sh` is not affected at all;
+- When the next-hop major version is **not passed**, the behaviour is exactly the same as before the change, so the CentOS 7 vault source selection of `scripts/01-prepare-centos7.sh` is not affected at all;
 - `MIRROR_OVERRIDE` is the channel for explicitly specifying a mirror by hand and it **does not take part** in this validation (you have to confirm by yourself that the target version exists on that mirror);
 - The existing safety boundaries are unchanged: back up the whole `/etc/yum.repos.d` directory, verify with `makecache` after the switch, restore on failure and try the next one, restore and warn if all fail, keep `$releasever` and `$basearch` in `baseurl`, and only modify the distribution repository sections with recognizable ids without touching `gpgkey` or the third-party sources.
 
@@ -481,9 +481,9 @@ The selected mirror is written into the `MIRROR` field of `state.env`, and the l
 | The syntax of all scripts | ✅ `bash -n` passes for all of them |
 | The driver `run-upgrade.sh` + the rewritten step scripts | ✅ **Ran end to end through the three hops on the test machine on 2026-12-04**: CentOS 7.5.1804 → Rocky 8.10 → Rocky 9.9 → Rocky 10.3, checked hop by hop |
 | The `--auto-resume` systemd unit | ⚠️ Not verified end to end on a real machine (it needs a re-run of the whole chain starting from CentOS 7). But its self-disabling mechanism was disproved and fixed on a real machine: probe measurements + the systemd v257 source prove that the assumption "ExecStopPost does not execute on an upgrade reboot" does not hold, so it has now been changed to an explicit disable by the driver (see defect #18) |
-| The speed test and switching of `lib/mirror.sh` | ✅ Effective on the real machine several times: CentOS 7 selected tencent (1692 KB/s), Rocky 8.10 selected aliyun (13562 KB/s) and tencent (7366 / 11976 KB/s), Rocky 9.9 selected tencent (3020 KB/s), Rocky 10.3 selected tencent (4820 KB/s), all verified with `makecache` |
-| The next-hop target version validation of `lib/mirror.sh` (`mirror_reject`) | ✅ **Effective on the real machine on the third hop**: the log says "next-hop validation enabled: the candidate must return 200 on the BaseOS repomd of the Rocky 10 target version" + "tencent's next hop Rocky 10 target version 10.3 is fetchable (BaseOS repomd 200)". All candidates passed in this round and no `mirror_reject` event was produced |
-| The audit layer of `lib/audit.sh` | ✅ Ran through on the real machine over the whole chain: 386 events, 7 snapshots (`pre-el7`×3 / `post-el8` / `post-el9` / `post-el10`×2), 11 evidence files; the step boundaries, gates, source selection, target version resolution and IP baseline comparison are all traced |
+| The speed test and switching of `scripts/lib/mirror.sh` | ✅ Effective on the real machine several times: CentOS 7 selected tencent (1692 KB/s), Rocky 8.10 selected aliyun (13562 KB/s) and tencent (7366 / 11976 KB/s), Rocky 9.9 selected tencent (3020 KB/s), Rocky 10.3 selected tencent (4820 KB/s), all verified with `makecache` |
+| The next-hop target version validation of `scripts/lib/mirror.sh` (`mirror_reject`) | ✅ **Effective on the real machine on the third hop**: the log says "next-hop validation enabled: the candidate must return 200 on the BaseOS repomd of the Rocky 10 target version" + "tencent's next hop Rocky 10 target version 10.3 is fetchable (BaseOS repomd 200)". All candidates passed in this round and no `mirror_reject` event was produced |
+| The audit layer of `scripts/lib/audit.sh` | ✅ Ran through on the real machine over the whole chain: 386 events, 7 snapshots (`pre-el7`×3 / `post-el8` / `post-el9` / `post-el10`×2), 11 evidence files; the step boundaries, gates, source selection, target version resolution and IP baseline comparison are all traced |
 
 Before reproducing it is recommended to run `bash run-upgrade.sh --status` and `--dry-run` once each, and then execute for real.
 

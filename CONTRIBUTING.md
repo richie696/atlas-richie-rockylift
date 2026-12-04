@@ -14,9 +14,10 @@ the bar is simple: keep it safe, keep it idempotent, keep the documentation true
 
 ## Before you open a pull request
 
-1. Syntax: `ls *.sh lib/*.sh | xargs -n1 bash -n` must pass.
-2. Layout: `run-upgrade.sh` and `lib/common.sh` must stay in the same directory layer; the
-   driver sources the library by relative path.
+1. Syntax: `ls run-upgrade.sh scripts/*.sh scripts/lib/*.sh | xargs -n1 bash -n` must pass.
+2. Layout: `run-upgrade.sh` stays at the repository root; the 16 step scripts and `lib/` stay
+   siblings inside `scripts/`. Every step script sources `lib/common.sh` relative to its own
+   directory, so moving one without the other breaks it.
 3. Idempotency: every step script must be safe to re-run. The driver re-runs steps after each
    reboot and after a failure.
 4. No hardcoding that only holds on one machine: no fixed NIC name, no fixed target minor

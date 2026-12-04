@@ -19,15 +19,15 @@
 #      不会重复跑已完成的跳。
 #   3. 收敛循环：预检 → 处置阻断 → 复检，最多 3 轮；仍不通就停下来要人工处理。
 #   4. 硬门禁：Errors 与 Inhibitors 必须为 0 才允许进入升级事务。
-#      判定依据是 leapp 的标准输出日志，不是报告文件（原因见 lib/common.sh）。
+#      判定依据是 leapp 的标准输出日志，不是报告文件（原因见 scripts/lib/common.sh）。
 #   5. 事务就绪判定：以 /boot/initramfs-upgrade.x86_64.img 是否存在为准。
 #      leapp 在升级成功后会清掉它和对应引导项，所以它存在就等于「等重启」。
 # ==========================================================================
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lib/common.sh
-. "$SCRIPT_DIR/lib/common.sh"
+# shellcheck source=scripts/lib/common.sh
+. "$SCRIPT_DIR/scripts/lib/common.sh"
 
 TARGET_MAJOR=10
 MODE=run
@@ -90,13 +90,13 @@ log_info "系统: ${OS_NAME:-unknown} ${OS_VERSION_ID}（ID=$OS_ID）  内核: $
 # ---- 步骤执行器 ----
 run_step() {
   local s="$1"; shift
-  [ -f "$SCRIPT_DIR/$s" ] || die "缺少步骤脚本: $SCRIPT_DIR/$s"
+  [ -f "$SCRIPT_DIR/scripts/$s" ] || die "缺少步骤脚本: $SCRIPT_DIR/scripts/$s"
   if [ "$MODE" = dry ]; then log_info "[dry-run] 将执行 $s $*"; return 0; fi
   log_info ">>> 执行 $s $*"
   local t0 rc
   t0=$(date +%s)
   audit_event driver_step_begin "step=$s" "args=$*"
-  bash "$SCRIPT_DIR/$s" "$@"
+  bash "$SCRIPT_DIR/scripts/$s" "$@"
   rc=$?
   audit_event driver_step_end "step=$s" "rc=$rc" "duration_s=$(( $(date +%s) - t0 ))"
   [ "$rc" -eq 0 ] || die "$s 失败（rc=$rc），已停止；排查后重跑 run-upgrade.sh"
