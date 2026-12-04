@@ -1,0 +1,26 @@
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Artifacts this project produces on the target host
+logs/
+audit/
+backup/
+pkg/
+state.env
+FAILED
+FAILED.bak-*
+*.log
+
+# Packaging
+*.tar.gz
+
+# Never commit credentials or connection helpers
+*.exp
+*.env
+*.key
+*.pem
+id_rsa*

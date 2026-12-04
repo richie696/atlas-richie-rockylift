@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest a change to the upgrade driver or a step script
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: Upgrade scenario
+      description: Which source version, which target, and what makes this scenario hard today
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like to happen
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues
+          required: true
+        - label: This does not require weakening a safety gate (errors and inhibitors must stay at zero)
+          required: true

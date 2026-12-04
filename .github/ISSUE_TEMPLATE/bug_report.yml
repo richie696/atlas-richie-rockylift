@@ -1,0 +1,66 @@
+name: Bug report
+description: The upgrade driver or a step script behaves incorrectly
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please never paste credentials, internal host names,
+        internal IP addresses or customer data.
+  - type: input
+    id: source
+    attributes:
+      label: Source system
+      description: The version you started from
+      placeholder: CentOS Linux 7.5.1804
+    validations:
+      required: true
+  - type: input
+    id: target
+    attributes:
+      label: Target major version
+      description: The --to value you used
+      placeholder: "10"
+    validations:
+      required: true
+  - type: dropdown
+    id: step
+    attributes:
+      label: Where it went wrong
+      options:
+        - run-upgrade.sh (driver)
+        - 01-05 (7 to 8)
+        - 06-09 (8 to 9)
+        - 10-13 (9 to 10)
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Expected behaviour versus actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: audit
+    attributes:
+      label: Audit output
+      description: Output of bash run-upgrade.sh --audit, redacted
+      render: shell
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log excerpt
+      description: From /root/upgrade/logs/ or /var/log/leapp/
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues
+          required: true
+        - label: I redacted credentials, internal host names, internal IP addresses and customer data
+          required: true

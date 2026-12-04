@@ -1,0 +1,362 @@
+#!/bin/bash
+# ==========================================================================
+# 公共函数库（由 run-upgrade.sh 与各步骤脚本 source）
+# --------------------------------------------------------------------------
+# 约定：
+#   - 本文件不改调用方的 set 选项
+#   - 所有判定都给出可核对的依据，不做「看起来像」的推断
+# ==========================================================================
+
+UPGRADE_ROOT="${UPGRADE_ROOT:-/root/upgrade}"
+LOGDIR="${LOGDIR:-$UPGRADE_ROOT/logs}"
+BKROOT="${BKROOT:-$UPGRADE_ROOT/backup}"
+STATEFILE="${STATEFILE:-$UPGRADE_ROOT/state.env}"
+FAILED_MARK="${FAILED_MARK:-$UPGRADE_ROOT/FAILED}"
+LEAPP_REPORT="${LEAPP_REPORT:-/var/log/leapp/leapp-report.txt}"
+LEAPP_UPGRADE_INITRAMFS="${LEAPP_UPGRADE_INITRAMFS:-/boot/initramfs-upgrade.x86_64.img}"
+LEAPP_FAILED_MARK="${LEAPP_FAILED_MARK:-/var/lib/leapp/.leapp_upgrade_failed}"
+UPGRADE_PATHS_JSON="${UPGRADE_PATHS_JSON:-/usr/share/leapp-repository/repositories/system_upgrade/common/files/upgrade_paths.json}"
+
+_ts() { date '+%F %T'; }
+log_info() { echo "[$(_ts)] [INFO ] $*"; }
+log_warn() { echo "[$(_ts)] [WARN ] $*"; }
+log_err()  { echo "[$(_ts)] [ERROR] $*" >&2; }
+die()      { log_err "$*"; audit_event failure "msg=$*" "rc=1"; exit 1; }
+
+require_root() {
+  [ "$(id -u)" -eq 0 ] || die "必须以 root 执行（当前 uid=$(id -u)）"
+}
+
+# ---- 系统版本探测 ----
+# CentOS 7 的 /etc/os-release 里 VERSION_ID 只有 "7"，
+# 真正的小版本在 /etc/centos-release（如 "CentOS Linux release 7.9.2009"）。
+detect_os() {
+  OS_ID="unknown"; OS_NAME=""; OS_VERSION_ID=""; OS_MAJOR=""; OS_MINOR=""
+  if [ -r /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    OS_ID="${ID:-unknown}"; OS_NAME="${NAME:-}"; OS_VERSION_ID="${VERSION_ID:-}"
+  fi
+  if [ "$OS_ID" = "centos" ] && [ -r /etc/centos-release ]; then
+    local v
+    v=$(sed -n 's/.*release \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' /etc/centos-release | head -1)
+    [ -n "$v" ] && OS_VERSION_ID="$v"
+  fi
+  case "$OS_VERSION_ID" in
+    *.*) OS_MAJOR="${OS_VERSION_ID%%.*}"; OS_MINOR="${OS_VERSION_ID#*.}" ;;
+    "")  OS_MAJOR=""; OS_MINOR="" ;;
+    *)   OS_MAJOR="$OS_VERSION_ID"; OS_MINOR="" ;;
+  esac
+}
+
+# ---- 是否已装新内核但还没重启 ----
+kernel_reboot_pending() {
+  local newest running
+  newest=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel 2>/dev/null | sort -V | tail -1)
+  running=$(uname -r)
+  [ -n "$newest" ] && [ "$newest" != "$running" ]
+}
+
+# ---- leapp 报告判定 ----
+# 【为什么不能只读报告文件】
+#   leapp 只把 "Errors:" / "Inhibitors:" 汇总行打印到标准输出
+#   （leapp/utils/output.py 的 _print_reports_summary），
+#   /var/log/leapp/leapp-report.txt 里没有这两行 —— 早期版本的门禁脚本
+#   直接 grep 报告文件里的这两行，结果是空转：永远判定为「无阻断」。
+#   因此主依据是 leapp 命令的标准输出日志，报告文件只作兜底。
+leapp_counts_from_log() {
+  local f="$1"
+  LEAPP_ERRORS=""; LEAPP_INHIBITORS=""
+  [ -r "$f" ] || return 1
+  LEAPP_ERRORS=$(grep -oE '^[[:space:]]+Errors:[[:space:]]+[0-9]+' "$f" | tail -1 | grep -oE '[0-9]+$')
+  LEAPP_INHIBITORS=$(grep -oE '^[[:space:]]+Inhibitors:[[:space:]]+[0-9]+' "$f" | tail -1 | grep -oE '[0-9]+$')
+  [ -n "$LEAPP_ERRORS" ] && [ -n "$LEAPP_INHIBITORS" ]
+}
+
+# 兜底：报告正文每条形如 "Risk Factor: <severity> (<flag>)"
+# （模板见 leapp/utils/report.py；flag 取值来自 leapp.reporting.Groups，
+#   INHIBITOR='inhibitor'、_ERROR='error'）
+leapp_counts_from_report() {
+  LEAPP_ERRORS=0; LEAPP_INHIBITORS=0
+  [ -r "$LEAPP_REPORT" ] || return 1
+  LEAPP_INHIBITORS=$(grep -c '^Risk Factor:.*(inhibitor)' "$LEAPP_REPORT" 2>/dev/null || true)
+  LEAPP_ERRORS=$(grep -c '^Risk Factor:.*(error)' "$LEAPP_REPORT" 2>/dev/null || true)
+  LEAPP_INHIBITORS="${LEAPP_INHIBITORS:-0}"; LEAPP_ERRORS="${LEAPP_ERRORS:-0}"
+}
+
+# leapp_gate <leapp 标准输出日志> [允许的 inhibitor 数，默认 0]
+leapp_gate() {
+  local logf="$1" allow="${2:-0}" log_exists=0
+  [ -r "$logf" ] && log_exists=1
+  if ! leapp_counts_from_log "$logf"; then
+    log_warn "未能从 $logf 解析到汇总行，改用报告正文计数（$LEAPP_REPORT）"
+    # 兜底本身是设计内的，但「主依据文件根本不存在」必须留痕：
+    # 否则审计里会记下一个不存在的日志路径，回溯时被误导。
+    [ "$log_exists" -eq 1 ] || audit_event gate_log_missing "log=$logf"
+    leapp_counts_from_report || die "既无 leapp 输出日志也无报告文件，无法判定预检结果"
+  fi
+  log_info "leapp 判定: Errors=$LEAPP_ERRORS Inhibitors=$LEAPP_INHIBITORS（依据 $logf）"
+  audit_event gate "errors=$LEAPP_ERRORS" "inhibitors=$LEAPP_INHIBITORS" "allow=$allow" "log=$logf" "log_exists=$log_exists" "report=$LEAPP_REPORT"
+  if [ "$LEAPP_ERRORS" -ne 0 ] || [ "$LEAPP_INHIBITORS" -gt "$allow" ]; then
+    audit_event gate_fail "errors=$LEAPP_ERRORS" "inhibitors=$LEAPP_INHIBITORS" "allow=$allow"
+    audit_evidence leapp-report "$LEAPP_REPORT" 120
+  fi
+  [ "$LEAPP_ERRORS" -eq 0 ] || die "存在 $LEAPP_ERRORS 个 Error，禁止进入升级事务（详见 $LEAPP_REPORT）"
+  [ "$LEAPP_INHIBITORS" -le "$allow" ] || die "存在 $LEAPP_INHIBITORS 个 Inhibitor，禁止进入升级事务（详见 $LEAPP_REPORT）"
+}
+
+# ---- 状态文件 ----
+state_get() {
+  [ -r "$STATEFILE" ] || return 1
+  grep -E "^$1=" "$STATEFILE" | tail -1 | cut -d= -f2-
+}
+state_set() {
+  mkdir -p "$(dirname "$STATEFILE")"
+  touch "$STATEFILE"
+  grep -v "^$1=" "$STATEFILE" > "$STATEFILE.tmp" 2>/dev/null || true
+  printf '%s=%s\n' "$1" "$2" >> "$STATEFILE.tmp"
+  mv "$STATEFILE.tmp" "$STATEFILE"
+  audit_event state "key=$1" "value=$2"
+}
+
+# ---- 目标小版本解析 ----
+# 规则（与实测一致）：
+#   1. 官方 upgrade_paths.json 里当前版本登记的目标列表 = 官方支持路径
+#   2. 镜像上必须真的存在（repomd.xml 返回 200），因为老小版本会被下架
+#   3. 命中官方列表 -> 不需要任何 LEAPP_DEVEL_* 变量；
+#      未命中 -> 需要 LEAPP_DEVEL_TARGET_RELEASE + LEAPP_UNSUPPORTED=1
+#
+# 【2026-12-04 真机实测后的两条修正】
+#   (a) 探测源必须跟随「本机当前生效的发行版源」，不能写死 dl.rockylinux.org。
+#       步骤 06 已用 lib/mirror.sh 把 Rocky 源切到实测最快的镜像（本机是阿里云），
+#       升级事务也是从这些源取包；在另一个源上探测到 200，不代表事务取得到包。
+#   (b) 兜底候选必须覆盖到 <next>.9。老小版本会被下架：实测镜像上
+#       9.0~9.8 的 BaseOS repomd 全部返回 404，只剩 9.9；
+#       而官方 upgrade_paths.json 只登记到 9.6。兜底只到 next.3 就会「全失败」。
+#   (c) 不带 devel 变量时 leapp 取 target_versions[-1]
+#       （leapp/cli/commands/command_utils.py 的 get_target_version），
+#       8.10 下即 9.6 —— 9.6 已下架，所以解析结果必须指向真实存在的版本。
+
+# 取出本机当前生效的发行版源前缀（形如 https://mirrors.aliyun.com/rockylinux）
+# 只认「baseurl 里带 $releasever 且路径含 /BaseOS/」的行：未启用的段一律只有
+# mirrorlist，不会命中，因此不会误取到停用源。
+mirror_active_prefix() {
+  local u
+  u=$(grep -hE '^[[:space:]]*baseurl=' /etc/yum.repos.d/*.repo 2>/dev/null \
+      | sed 's/^[[:space:]]*baseurl=//' \
+      | grep -E '/BaseOS/' | grep -F '$releasever' | head -1)
+  [ -n "$u" ] || return 1
+  printf '%s\n' "${u%%/\$releasever*}"
+}
+
+# 探测顺序：当前生效源优先，官方源兜底（去重）
+mirror_probe_prefixes() {
+  local p seen=""
+  for p in "$(mirror_active_prefix 2>/dev/null)" "https://dl.rockylinux.org/pub/rocky"; do
+    [ -n "$p" ] || continue
+    case " $seen " in *" $p "*) continue ;; esac
+    seen="$seen $p"
+    printf '%s\n' "$p"
+  done
+}
+
+# mirror_has_release <版本>：任一探测源上 BaseOS repomd 返回 200 即算存在。
+# 命中的源记在 MIRROR_HIT_PREFIX，供 resolve_target_release 写入审计。
+# 无论成败都留一条 mirror_probe 事件，失败时能直接看到每个源的真实返回码。
+mirror_has_release() {
+  local v="$1" prefix code hit=0 detail=""
+  MIRROR_HIT_PREFIX=""
+  while IFS= read -r prefix; do
+    [ -n "$prefix" ] || continue
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
+           "$prefix/$v/BaseOS/x86_64/os/repodata/repomd.xml" 2>/dev/null || echo 000)
+    detail="$detail ${prefix#*//}=${code}"
+    if [ "$code" = "200" ]; then
+      hit=1
+      MIRROR_HIT_PREFIX="$prefix"
+      break
+    fi
+  done < <(mirror_probe_prefixes)
+  audit_event mirror_probe "ver=$v" "hit=$hit" "codes=$(echo "$detail" | tr -s ' ')"
+  [ "$hit" = "1" ]
+}
+
+# resolve_target_release <下一个大版本>
+# 输出： "<target> <official|unsupported>"；找不到可用版本时返回非 0
+resolve_target_release() {
+  local next="$1" official="" want="${LEAPP_TARGET_RELEASE:-}"
+  if [ -r "$UPGRADE_PATHS_JSON" ]; then
+    official=$(python3 - "$UPGRADE_PATHS_JSON" "$OS_VERSION_ID" <<'PYEOF'
+import json, sys
+path, cur = sys.argv[1], sys.argv[2]
+data = json.load(open(path))
+for distro in ("rocky", "centos"):
+    table = (data.get(distro) or {}).get("default") or {}
+    for key in (cur, cur.split(".")[0]):
+        if key in table:
+            print(" ".join(table[key]))
+            raise SystemExit(0)
+print("")
+PYEOF
+)
+  fi
+  local raw=() uniq=() v i seen=""
+  [ -n "$want" ] && raw+=("$want")
+  for v in $(echo "$official" | tr ' ' '\n' | sort -V -r); do raw+=("$v"); done
+  # 兜底覆盖到 <next>.9：老小版本会被下架，官方表通常只登记到较旧的小版本
+  for i in 9 8 7 6 5 4 3 2 1 0; do raw+=("$next.$i"); done
+  for v in "${raw[@]}"; do
+    [ -n "$v" ] || continue
+    case " $seen " in *" $v "*) continue ;; esac
+    seen="$seen $v"
+    uniq+=("$v")
+  done
+  audit_event target_candidates "next=$next" "cand=$(echo "${uniq[*]}" | tr ' ' ',')"
+  local picked=""
+  for v in "${uniq[@]}"; do
+    if mirror_has_release "$v"; then picked="$v"; break; fi
+  done
+  [ -n "$picked" ] || return 1
+  local mode="unsupported"
+  echo " $official " | grep -q " $picked " && mode="official"
+  audit_event target_release "next=$next" "picked=$picked" "mode=$mode" \
+              "probe_prefix=${MIRROR_HIT_PREFIX:-}" "official_list=$official"
+  echo "$picked $mode"
+}
+
+# ---- 服务与 failed units 门禁 ----
+# 【为什么需要】05 / 09 / 13 原来只打印 `systemctl is-active` 与 failed units 计数，
+# 不参与放行判定 —— 验证步骤等于没把关。实测 2026-12-04：Rocky 9 上 `chronyd` 显示
+# inactive，真因是 **chrony 包未安装**（`package chrony is not installed`），
+# 既会被误读成「服务挂了」，又没有任何机制把真正的故障挡下来。
+#
+# 判定口径：
+#   1. 必查服务（SERVICE_GATE_REQUIRED）必须 active，否则阻断；
+#   2. 单元不存在（包未安装）的服务跳过并提示，不算失败 —— chronyd 就是这种情况；
+#   3. 可选服务（SERVICE_GATE_OPTIONAL）非 active 只告警，不阻断；
+#   4. `systemctl --failed` 必须为 0，否则阻断。
+# 返回 0 = 放行；非 0 = 有阻断，调用方应 die。
+SERVICE_GATE_REQUIRED="${SERVICE_GATE_REQUIRED:-sshd NetworkManager}"
+SERVICE_GATE_OPTIONAL="${SERVICE_GATE_OPTIONAL:-chronyd}"
+service_gate() {
+  local label="${1:-service}" svc bad=0 skipped="" failed=0 state
+  for svc in $SERVICE_GATE_REQUIRED $SERVICE_GATE_OPTIONAL; do
+    if ! systemctl list-unit-files "$svc.service" --no-legend 2>/dev/null | grep -q .; then
+      log_info "  $svc 单元不存在（包未安装），跳过"
+      skipped="$skipped $svc"
+      continue
+    fi
+    if systemctl is-active --quiet "$svc"; then
+      log_info "  $svc active"
+    else
+      state=$(systemctl is-active "$svc" 2>&1 | head -1)
+      log_warn "  $svc 未 active：$state"
+      case " $SERVICE_GATE_REQUIRED " in
+        *" $svc "*) bad=$((bad+1)) ;;
+        *) log_warn "  $svc 属可选服务，不阻断" ;;
+      esac
+    fi
+  done
+  failed=$(systemctl --failed --no-legend --plain 2>/dev/null | wc -l | tr -d ' ')
+  [ -n "$failed" ] || failed=0
+  echo "  failed units: $failed"
+  if [ "$failed" -gt 0 ]; then
+    systemctl --failed --no-legend --plain 2>/dev/null | head -10 | sed 's/^/    /'
+    bad=$((bad+1))
+  fi
+  audit_event service_gate "label=$label" "bad=$bad" "failed_units=$failed" "skipped=${skipped# }"
+  [ "$bad" -eq 0 ]
+}
+
+# ---- 前置校验 ----
+preflight() {
+  require_root
+  local free
+  free=$(df -Pm / | awk 'NR==2{print $4}')
+  audit_event preflight "root_free_mb=$free"
+  [ "${free:-0}" -ge 10240 ] || die "根分区可用空间 ${free}MB < 10GB，升级会失败"
+  if grep -qE '^PermitRootLogin (no|prohibit-password)' /etc/ssh/sshd_config 2>/dev/null; then
+    log_warn "sshd 未允许 root 密码登录，升级过程可能失联；确认有控制台/带外访问"
+  fi
+  command -v systemctl >/dev/null 2>&1 || die "非 systemd 系统，不适用本套脚本"
+}
+
+# ---- 重启或提示 ----
+reboot_or_prompt() {
+  local why="${1:-}"
+  audit_event reboot "why=$why" "auto=${UPGRADE_NO_REBOOT:-0}" "kernel=$(uname -r)"
+  if [ "${UPGRADE_NO_REBOOT:-0}" = "1" ]; then
+    log_warn "已到重启点（$why），但指定了不自动重启：请手动执行 systemctl reboot"
+    return 0
+  fi
+  log_info "即将重启（$why），10 秒后执行；Ctrl-C 可取消"
+  sync
+  sleep 10
+  systemctl reboot || reboot
+  return 0
+}
+
+# ---- 确认默认引导项指向升级 initramfs ----
+# leapp 正常会自己把默认引导项设成升级内核；这里只做确认与兜底修正，
+# 避免「事务就绪但重启后进的是旧系统」。
+ensure_upgrade_boot_entry() {
+  command -v grubby >/dev/null 2>&1 || { log_warn "无 grubby，跳过引导项确认"; return 0; }
+  local def idx
+  def=$(grubby --default-kernel 2>/dev/null || true)
+  audit_event boot_entry "default=$def"
+  case "$def" in
+    *upgrade*) log_info "默认引导项已是升级内核: $def"; return 0 ;;
+  esac
+  idx=$(grubby --info=ALL 2>/dev/null | awk '/^index=/{i=$0} /initramfs-upgrade/{print i; exit}' | cut -d= -f2)
+  if [ -n "$idx" ]; then
+    grubby --set-default "$idx" && log_info "默认引导项已改为 index=$idx（升级 initramfs）"
+    audit_event boot_entry "set_index=$idx"
+  else
+    log_warn "未找到升级 initramfs 对应的引导项，请人工确认 GRUB 配置"
+  fi
+}
+
+# ---- 升级前 IP 基线（供验证步骤比对网络是否保住）----
+record_ip_baseline() {
+  state_set PRE_IP "$(ip -4 -o addr show | awk '{print $2" "$4}' | sort | tr '\n' ' ')"
+  state_set PRE_OS "${OS_ID:-unknown}-${OS_VERSION_ID:-unknown}"
+  log_info "已记录升级前 IP 基线: $(state_get PRE_IP)"
+  audit_event ip_baseline "ip=$(state_get PRE_IP)" "os=${OS_ID:-unknown}-${OS_VERSION_ID:-unknown}"
+}
+
+compare_ip_baseline() {
+  local pre now
+  pre=$(state_get PRE_IP 2>/dev/null || true)
+  now=$(ip -4 -o addr show | awk '{print $2" "$4}' | sort | tr '\n' ' ')
+  if [ -z "$pre" ]; then
+    log_warn "没有升级前 IP 基线（$(basename "$STATEFILE") 无 PRE_IP），跳过比对"
+    return 0
+  fi
+  if [ "$pre" = "$now" ]; then
+    log_info "IP 与升级前完全一致: $now"
+    audit_event ip_compare "result=same" "ip=$now"
+  else
+    log_warn "IP 与升级前不一致！升级前=[$pre] 当前=[$now]"
+    audit_event ip_compare "result=changed" "before=$pre" "now=$now"
+    return 1
+  fi
+}
+
+# ---- 升级事务是否已就绪（等待重启）----
+# leapp 在升级成功后会清掉升级 initramfs 与对应引导项，
+# 所以「升级 initramfs 存在」就等价于「事务已就绪、等待重启」。
+# 用 glob 而不是写死文件名，兼容不同跳/架构的命名差异。
+leapp_upgrade_staged() {
+  compgen -G "/boot/initramfs-upgrade*.img" >/dev/null 2>&1
+}
+
+# ---- 审计日志（必须先于 mirror.sh：镜像决策要写审计事件）----
+LIBDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/audit.sh
+. "$LIBDIR/audit.sh"
+# ---- 镜像测速与切换（所有步骤脚本自动可用）----
+# shellcheck source=lib/mirror.sh
+. "$LIBDIR/mirror.sh"
+
+# 每个进程（驱动或单步脚本）启动即开一个审计会话
+audit_init
