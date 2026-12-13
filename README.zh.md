@@ -64,6 +64,7 @@ bash run-upgrade.sh              # 真正执行；到重启点会自己重启
 | `--to N` | 目标大版本，默认 `10`；`--to 9` 表示只升到 Rocky 9 就停。与 `--auto-resume` 合用时，该目标会被写进续跑单元的 `ExecStart`（见下方说明） |
 | `--no-reboot` | 到重启点只提示，不自动重启（想自己挑窗口重启时用） |
 | `--auto-resume` | 装一个 systemd 单元，重启后自动续跑（可选）。单元的 `ExecStart` 带 `--to <当前解析出的目标大版本>`，重启后不会越过该目标继续升级 |
+| `--clear-failed` | 排查完后清掉驱动写下的失败标记（原内容另存为 `FAILED.bak-<时间戳>`）；只清驱动自己的，不碰 leapp 的失败标记 |
 
 ### 3. 三种执行形态
 
@@ -142,7 +143,7 @@ flowchart TD
 | — | `scripts/lib/common.sh` | 公共库：日志、版本探测、leapp 判定、目标版本解析、前置校验、重启 | — |
 | — | `scripts/lib/mirror.sh` | **镜像测速与切换**：按本机实测速度选最快源，失败自动还原 | `state.env` 的 `MIRROR` |
 | — | `scripts/lib/audit.sh` | **审计日志**：结构化事件流、步骤边界、快照与证据留存、时间线汇总 | `audit/audit.log` 等 |
-| 01 | `scripts/01-prepare-centos7.sh` | **基础依赖预检（缺则安装）** + 基线备份 + 探测镜像可达性 + 换 vault 源 + 升到 7.9.2009 | `backup/<时间戳>/`、`logs/prereq-install.log` |
+| 01 | `scripts/01-prepare-centos7.sh` | **换源前硬依赖预检（缺则安装）** + 基线备份 + 探测镜像可达性 + 换 vault 源 + 升到 7.9.2009 + **依赖补齐（dnf 由 yum 引导）** | `backup/<时间戳>/`、`logs/prereq-install.log` |
 | 02 | `scripts/02-prepare-elevate-el7.sh` | 写 ELevate el7 源，装 leapp / leapp-upgrade / leapp-data-rocky | leapp 可用 |
 | 03 | `scripts/03-preupgrade-el7toel8.sh` | 7→8 预检，记录升级前 IP 基线 | `logs/03-preupgrade-el7toel8.out` |
 | 03b | `scripts/03b-fix-blockers-el7toel8.sh` | 卸已移除驱动 / 答确认项 / 移除 EL7 第三方包 | 阻断项清零 |
@@ -248,13 +249,15 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 | 档位 | 调用点 | 检查范围 | 缺失处置 |
 |---|---|---|---|
 | `pre` | 01 的 `1.0`（**换源之前**） | 6 项硬依赖：`bash yum rpm systemctl ip curl` | 先用现有源尝试安装；仍缺即终止，**绝不盲换源** |
-| `post` | 01 的 `1.4`（**换源之后**） | 必需 25 项 + 可选 4 项 | 用已就绪的 vault 源补齐；必需缺失 → 终止，可选缺失 → 仅告警 |
+| `post` | 01 的 `1.6`（**换源并升到 7.9 之后**） | 必需 25 项 + 可选 4 项 | 用已就绪的 vault 源补齐；必需缺失 → 终止，可选缺失 → 仅告警 |
 
-`post` 档里有个先后依赖：`dnf` 本身就是后面装依赖的工具，所以它缺失时**先用 `yum` 引导安装**，装好之后其余依赖才改用 `dnf`（`dnf` 在 CentOS 7 上由 `extras` 仓库提供，1.3 写入的源已包含该仓库）。
+`post` 档里有两个先后依赖。第一，`dnf` 本身就是后面装依赖的工具，所以它缺失时**先用 `yum` 引导安装**（`dnf` 在 CentOS 7 上由 `extras` 仓库提供，1.3 写入的源已包含该仓库）。第二，**本档必须放在 `1.5 yum update` 把系统升到 7.9 之后**：7.9 vault 的 dnf 栈装到还没升级的 7.5 用户空间上必然跑不起来——真机实测 `dnf --version` 直接崩 `ImportError: /lib64/libmodulemd.so.1: undefined symbol: g_log_structured_standard`，当时本机 glib2 是 2.54.2（`nm -D --defined-only` 查该符号结果为 0），而 vault 的 updates 提供 2.56.1-9.el7_9。所以依赖补齐在 `1.6`，不在 `1.4`。
 
 包名映射不靠猜，按 RPM 实际提供者写死：`systemctl`→`systemd`、`ip`→`iproute`、`awk`→`gawk`、`nmcli`→`NetworkManager`、`lsblk`→`util-linux`、`ping`→`iputils`，而 `sort/uniq/cut/tr/wc/date/uname/df/du/tee/sha256sum/readlink` 全部来自 `coreutils`。
 
 安装结果**以命令是否真的存在为准**，不信任包管理器退出码：装完再复核一遍，仍缺必需项就 `die`。全程输出留档 `logs/prereq-install.log`，审计写 `prereq` 事件。
+
+选包管理器一律看**能不能执行**，不看命令在不在：`dnf_usable()` 会真跑一次 `dnf --version`。dnf 装完若仍不可用，先 `yum reinstall dnf python2-libdnf libdnf` 修一次；仍不行就改用 `yum` 装其余依赖，并在审计里写 `dnf_state=broken`。这不阻断：CentOS 7 跳只有 `01` 与 `lib/mirror.sh` 用到 dnf，而 `mirror.sh` 自带 `yum` 回退。
 
 ---
 
@@ -331,7 +334,7 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 
 ## 🐛 本轮修掉的脚本缺陷
 
-审计与真机验证中发现并修掉的 18 处问题。第 1 项最危险——它不报错，只是永远不拦；第 9~18 项是三跳真机跑出来或收尾时暴露的。
+审计与真机验证中发现并修掉的 19 处问题。第 1 项最危险——它不报错，只是永远不拦；第 9~19 项是三跳真机跑出来或收尾时暴露的。
 
 | # | 缺陷 | 后果 | 修法 |
 |---|---|---|---|
@@ -353,6 +356,7 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 | 16 | 01 的 `yum update -y 2>&1 \| tail -8` | 管道把 yum 的退出码换成 `tail` 的，事务失败不会让本步失败；唯一兜底是「版本是否 7.9」断言，而幂等重跑时版本本来就是 7.9，源坏了也会静默通过 | 改为退出码 + 输出里的 `Error`/`Failed` 行 + 版本断言三重判定，全量输出留档 `logs/01-yum-update.log`，并写 `yum_update` 审计事件 |
 | 17 | 05 / 09 / 13 的服务检查只打印 `systemctl is-active` 与 failed units 计数 | 验证步骤不参与放行判定，等于没把关；且 `chronyd` 在 Rocky 9/10 上显示 inactive 的真因是 **chrony 包未安装**，会被误读成服务故障 | 新增 `scripts/lib/common.sh` 的 `service_gate()`：必查服务（sshd / NetworkManager）必须 active；单元不存在（包未安装）跳过并提示；可选服务非 active 只告警；`systemctl --failed` 必须为 0；结果写 `service_gate` 审计事件。05/09/13 改为 `service_gate ... \|\| die` |
 | 18 | 沿用 #15 的 `ExecStopPost` 自我禁用 | systemd 停掉一个**仍在 activating** 的 oneshot 时照样执行 `ExecStopPost`（真机探针实测 + systemd v257 `service_enter_signal()` 源码：STOP_SIGTERM / STOP_SIGKILL 分支直接 `service_enter_stop_post()`，`service.c` 里没有任何关机豁免）。于是 04/08/12 触发升级事务重启时单元被 disable，**下一次启动不再续跑**，多跳链在第一跳之后就断了 | 单元去掉 `ExecStopPost`；禁用改由驱动显式完成：到达目标大版本并跑完 05/09/13 后 `systemctl disable` 并写 `resume_unit_disabled` 审计事件；失败仍由 `on_exit` 停用；重启路径（`REBOOTING=1`）保持 enabled |
+| 19 | 依赖预检的 `post` 档放在 01 的 `1.4`（`yum update` **之前**），且只用 `command -v dnf` 判断包管理器 | 从 7.9 vault 装上 dnf 后 `command -v dnf` 成功，但 `dnf --version` 直接崩：`ImportError: /lib64/libmodulemd.so.1: undefined symbol: g_log_structured_standard`（本机 glib2 2.54.2，`nm -D --defined-only` 查该符号结果为 0；vault 的 updates 提供 2.56.1-9.el7_9）。预检于是选了一个不可用的包管理器，`01` 整步失败并写下失败标记 | `post` 档挪到 `1.5` 升到 7.9 之后的 `1.6`；新增 `dnf_usable()`（真跑一次 `dnf --version`）作为选包管理器的唯一依据，不可用先 `yum reinstall dnf python2-libdnf libdnf` 修一次，仍不可用则改用 `yum` 并写 `dnf_state=broken` |
 
 ---
 
@@ -386,7 +390,8 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 | `state` | `state.env` 的每一次变更 |
 | `ip_baseline` / `ip_compare` | 升级前 IP 基线与比对结果 |
 | `boot_entry` / `reboot` / `upgrade_staged` | 引导项、重启点、升级事务就绪 |
-| `prereq` | 基础依赖预检：档位（`pre` / `post`）、实际用的包管理器、缺失项、已装包、仍缺的必需项与可选项 |
+| `prereq` | 基础依赖预检：档位（`pre` / `post`）、实际用的包管理器、dnf 状态（`installed` / `present` / `repaired` / `broken`）、缺失项、已装包、仍缺的必需项与可选项 |
+| `clear_failed` | 用 `--clear-failed` 清掉驱动失败标记（原内容另存为 `FAILED.bak-*`） |
 | `preflight` / `snapshot` | 前置校验结果与 rpm 快照 |
 | `failure` / `evidence` / `evidence_missing` | 失败与证据留存 |
 

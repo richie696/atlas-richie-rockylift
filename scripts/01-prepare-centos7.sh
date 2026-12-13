@@ -1,6 +1,6 @@
 #!/bin/bash
 # ==========================================================================
-# 步骤 01  CentOS 7.x 准备：依赖预检 + 基线备份 + 换源 + 装 dnf + 升到 7.9.2009
+# 步骤 01  CentOS 7.x 准备：换源前硬依赖预检 + 基线备份 + 换源 + 升到 7.9.2009 + 依赖补齐（dnf 由 yum 引导）
 # --------------------------------------------------------------------------
 # 前置：机器为 CentOS 7.5 ~ 7.9
 # 幂等：可重复执行；每次执行前会重新备份仓库配置
@@ -91,11 +91,12 @@ enabled=0
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-7
 EOF
 
-echo "===== 1.4 基础依赖补齐（dnf 由 yum 引导安装，其余改用 dnf）====="
+echo "===== 1.4 刷新 vault 源缓存 ====="
 yum clean all >/dev/null 2>&1
 yum makecache 2>&1 | tail -3
-ensure_prereqs post
-dnf --version 2>&1 | head -2
+# 【2026-12-13 真机修正】依赖补齐不能放在这里：此刻系统还是 7.5，
+#   7.9 vault 的 dnf 栈装上来会因为 glib2 版本不足直接崩（详见 lib/common.sh 的 dnf_usable）。
+#   所以 post 档挪到 1.5 把系统升到 7.9 之后的 1.6。
 
 echo "===== 1.5 升级系统到 7.9.2009 ====="
 # 【2026-12-04 修正】原来写成 `yum update -y 2>&1 | tail -8`：
@@ -117,6 +118,15 @@ VER=$(sed -n 's/.*release \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' /etc/centos-relea
 log_info "当前版本: $(cat /etc/centos-release)  内核: $(uname -r)"
 audit_event yum_update "log=$UPDATELOG" "version=$VER"
 [ "$VER" = "7.9" ] || die "升级后版本仍不是 7.9（实际 $VER），检查源与事务日志"
+
+echo "===== 1.6 基础依赖补齐（dnf 由 yum 引导安装，其余改用 dnf）====="
+# 必须放在 1.5 之后：只有系统已经是 7.9（glib2 2.56.x），7.9 vault 的 dnf 栈才跑得起来。
+ensure_prereqs post
+if dnf_usable; then
+  log_info "dnf 可用：$(dnf --version 2>&1 | head -1)"
+else
+  log_warn "dnf 不可用（详见 $LOGDIR/prereq-install.log）：其余依赖已改用 yum 安装"
+fi
 
 if kernel_reboot_pending; then
   log_warn "已安装新内核但当前运行的是旧内核：必须重启后再执行 02"

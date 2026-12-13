@@ -359,8 +359,9 @@ leapp_upgrade_staged() {
 # 用法：
 #   ensure_prereqs pre    换源前：只检查「不装就无法安全换源」的硬依赖；
 #                         缺了先用现有源尝试安装，仍缺则终止（绝不盲换源）。
-#   ensure_prereqs post   换源后：用已就绪的源补齐全部依赖；
-#                         dnf 本身用 yum 引导安装，装好后其余依赖改用 dnf。
+#   ensure_prereqs post   换源并把系统升到 7.9 之后（01 的 1.6）：用已就绪的源补齐全部依赖；
+#                         dnf 本身用 yum 引导安装，装好并验活后其余依赖才改用 dnf。
+#                         绝不能放在 yum update 之前：7.9 的 dnf 栈在 7.5 用户空间上跑不起来（见 dnf_usable）。
 #
 # 命令 → 提供它的包（CentOS 7 / RHEL 7 系）
 prereq_pkg() {
@@ -388,6 +389,20 @@ prereq_pkg() {
   esac
 }
 
+# ---- dnf 是否真的可用（命令存在 != 能执行）----
+# 【2026-12-13 真机实测，CentOS 7.5.1804】
+#   从 7.9 vault 装上 dnf 之后，`command -v dnf` 是成功的，但 `dnf --version` 直接崩：
+#     ImportError: /lib64/libmodulemd.so.1: undefined symbol: g_log_structured_standard
+#   当时本机 glib2 是 2.54.2-2.el7，
+#   `nm -D --defined-only /lib64/libglib-2.0.so.0 | grep -c g_log_structured_standard` 结果为 0；
+#   而 vault 的 updates 提供 glib2-2.56.1-9.el7_9。
+#   结论：7.9 的 dnf 栈装到还没升到 7.9 的用户空间上必然不可用。
+#   处置：01 把 post 档挪到「1.5 yum update 升到 7.9」之后的 1.6；
+#   并且选包管理器一律看「能不能执行」，绝不只看「命令在不在」。
+dnf_usable() {
+  command -v dnf >/dev/null 2>&1 && dnf --version >/dev/null 2>&1
+}
+
 PREREQ_PRE="bash yum rpm systemctl ip curl"
 PREREQ_REQUIRED="bash yum rpm systemctl ip curl awk sed grep sort uniq find du df date uname tr cut wc tee tar gzip nmcli python3 dnf"
 PREREQ_OPTIONAL="sha256sum grubby lsblk ping"
@@ -401,7 +416,7 @@ _prereq_missing() {
 }
 
 ensure_prereqs() {
-  local mode="${1:-post}" list missing pkgs="" pm c pkg still req_still="" opt_still="" logf
+  local mode="${1:-post}" list missing pkgs="" pm c pkg still req_still="" opt_still="" logf dnf_state="n/a"
   case "$mode" in
     pre)  list="$PREREQ_PRE" ;;
     post) list="$PREREQ_REQUIRED $PREREQ_OPTIONAL" ;;
@@ -410,38 +425,62 @@ ensure_prereqs() {
   logf="$LOGDIR/prereq-install.log"
   mkdir -p "$LOGDIR"
 
+  # ---- 先定包管理器：post 档要先把 dnf 引导出来并验活 ----
+  if [ "$mode" = post ]; then
+    if ! command -v dnf >/dev/null 2>&1; then
+      log_info "缺少 dnf：先用 yum 引导安装（装好后其余依赖改用 dnf）"
+      if yum install -y dnf >>"$logf" 2>&1; then
+        dnf_state=installed
+        log_info "dnf 已装好：$(command -v dnf)"
+      else
+        tail -15 "$logf" 2>/dev/null
+        die "dnf 引导安装失败（yum），详见 $logf"
+      fi
+    else
+      dnf_state=present
+    fi
+    if dnf_usable; then
+      pm=dnf
+    else
+      log_warn "dnf 存在但不可用：$(dnf --version 2>&1 | tail -1)"
+      log_info "用 yum 重装 dnf 栈（dnf / python2-libdnf / libdnf）后再验一次"
+      yum reinstall -y dnf python2-libdnf libdnf >>"$logf" 2>&1 || log_warn "yum reinstall 返回非 0，继续复核"
+      if dnf_usable; then
+        dnf_state=repaired
+        pm=dnf
+        log_info "dnf 重装后可用：$(dnf --version 2>&1 | head -1)"
+      else
+        dnf_state=broken
+        pm=yum
+        log_warn "dnf 仍不可用：其余依赖改用 yum 安装"
+        log_warn "（CentOS 7 跳只有 01 与 lib/mirror.sh 用到 dnf，且 mirror.sh 自带 yum 回退）"
+      fi
+    fi
+  else
+    if dnf_usable; then pm=dnf; else pm=yum; fi
+  fi
+
   missing=$(_prereq_missing "$list")
   if [ -z "$missing" ]; then
-    log_info "基础依赖齐备（mode=$mode）"
-    audit_event prereq "mode=$mode" "missing=none" "installed=none" "still_required=none" "still_optional=none"
+    log_info "基础依赖齐备（mode=$mode，pm=$pm）"
+    audit_event prereq "mode=$mode" "pm=$pm" "dnf_state=$dnf_state" "missing=none" "installed=none" "still_required=none" "still_optional=none"
     return 0
   fi
   log_warn "缺少基础依赖（mode=$mode）：$missing"
 
-  # dnf 是后续装依赖的工具本身：post 阶段若缺，先用 yum 引导安装
-  if [ "$mode" = post ] && ! command -v dnf >/dev/null 2>&1; then
-    log_info "缺少 dnf：先用 yum 引导安装（装好后其余依赖改用 dnf）"
-    if yum install -y dnf >>"$logf" 2>&1; then
-      log_info "dnf 已装好：$(command -v dnf)"
-    else
-      tail -15 "$logf" 2>/dev/null
-      die "dnf 引导安装失败（yum），详见 $logf"
-    fi
-  fi
-  if command -v dnf >/dev/null 2>&1; then pm=dnf; else pm=yum; fi
-
-  missing=$(_prereq_missing "$list")
-  if [ -n "$missing" ]; then
-    for c in $missing; do
-      pkg=$(prereq_pkg "$c")
-      [ -n "$pkg" ] && pkgs="$pkgs $pkg"
-    done
-    pkgs=$(printf '%s\n' $pkgs | sort -u | tr '\n' ' ')
+  for c in $missing; do
+    pkg=$(prereq_pkg "$c")
+    [ -n "$pkg" ] && pkgs="$pkgs $pkg"
+  done
+  pkgs=$(printf '%s\n' $pkgs | sort -u | tr '\n' ' ')
+  if [ -n "$pkgs" ]; then
     log_info "用 $pm 安装缺失依赖对应的包：$pkgs"
     if ! $pm install -y $pkgs >>"$logf" 2>&1; then
       tail -15 "$logf" 2>/dev/null
       log_warn "$pm 安装返回非 0，继续复核实际还缺什么"
     fi
+  else
+    log_warn "缺失项没有对应的包映射，跳过安装：$missing"
   fi
 
   still=$(_prereq_missing "$list")
@@ -453,7 +492,7 @@ ensure_prereqs() {
   done
   req_still="${req_still# }"; opt_still="${opt_still# }"
 
-  audit_event prereq "mode=$mode" "pm=$pm" "missing=${missing// /,}" "installed=${pkgs// /,}" "still_required=${req_still:-none}" "still_optional=${opt_still:-none}"
+  audit_event prereq "mode=$mode" "pm=$pm" "dnf_state=$dnf_state" "missing=${missing// /,}" "installed=${pkgs// /,}" "still_required=${req_still:-none}" "still_optional=${opt_still:-none}"
 
   [ -n "$opt_still" ] && log_warn "可选依赖仍缺失（不阻断）：$opt_still"
   if [ -n "$req_still" ]; then

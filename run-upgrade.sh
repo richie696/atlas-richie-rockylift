@@ -10,6 +10,7 @@
 #   bash run-upgrade.sh --to 10         目标大版本（默认 10）
 #   bash run-upgrade.sh --no-reboot     到重启点只提示，不自动重启
 #   bash run-upgrade.sh --auto-resume   装 systemd 单元，重启后自动续跑（可选）
+#   bash run-upgrade.sh --clear-failed  排查完后清掉驱动失败标记（原内容另存为 .bak-*）
 #
 # 【设计要点】
 #   1. 自动判定：按 /etc/os-release（CentOS 7 再看 /etc/centos-release）
@@ -38,9 +39,10 @@ while [ $# -gt 0 ]; do
     --audit)       MODE=audit ;;
     --no-reboot)   export UPGRADE_NO_REBOOT=1 ;;
     --auto-resume) MODE=auto-resume ;;
+    --clear-failed) MODE=clear-failed ;;
     --to)          TARGET_MAJOR="${2:-10}"; shift ;;
     --to=*)        TARGET_MAJOR="${1#--to=}" ;;
-    -h|--help)     sed -n '2,25p' "$0"; exit 0 ;;
+    -h|--help)     sed -n '2,26p' "$0"; exit 0 ;;
     *)             die "未知参数: $1（用 --help 看用法）" ;;
   esac
   shift
@@ -61,7 +63,7 @@ on_exit() {
   # --status / --audit 常被接给 head/less（SIGPIPE，rc=141），一旦写标记，
   # 下一次真正的升级会被自己的标记硬停（本次 8→9 就是这样被拦下的）。
   case "$MODE" in
-    status|audit|dry)
+    status|audit|dry|clear-failed)
       log_warn "模式 $MODE 下以 rc=$rc 退出，不写失败标记"
       return 0
       ;;
@@ -183,6 +185,23 @@ next_action() {
 AUDIT_STEP="run-upgrade.sh"
 audit_step_begin run-upgrade.sh
 audit_event decision "os=$OS_ID" "major=$OS_MAJOR" "version=$OS_VERSION_ID" "target=$TARGET_MAJOR" "mode=$MODE" "next=$(next_action)"
+
+# ---- --clear-failed：清掉驱动自己的失败标记（不碰 leapp 的）----
+# 失败标记是驱动自己写的硬停条件，排查完就该由驱动自己清掉并留审计，
+# 而不是让人手工 rm / mv。原内容另存为 FAILED.bak-<时间戳> 备查。
+if [ "$MODE" = clear-failed ]; then
+  if [ -f "$FAILED_MARK" ]; then
+    BAK="$FAILED_MARK.bak-$(date +%Y%m%d-%H%M%S)"
+    cp -a "$FAILED_MARK" "$BAK"
+    rm -f "$FAILED_MARK"
+    log_info "已清除失败标记 $FAILED_MARK（原内容另存为 $BAK）"
+    audit_event clear_failed "mark=$FAILED_MARK" "backup=$BAK"
+  else
+    log_info "没有失败标记，无需清除"
+    audit_event clear_failed "mark=none"
+  fi
+  exit 0
+fi
 
 # ---- 硬停条件 ----
 [ -f "$FAILED_MARK" ] && die "存在失败标记 $FAILED_MARK：$(tail -1 "$FAILED_MARK")；排查后删除该文件再继续"

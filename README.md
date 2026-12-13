@@ -64,6 +64,7 @@ bash run-upgrade.sh              # actually execute; it reboots by itself at the
 | `--to N` | Target major version, default `10`; `--to 9` means upgrade only up to Rocky 9 and stop. When used together with `--auto-resume`, that target is written into the `ExecStart` of the resume unit (see the description below) |
 | `--no-reboot` | Only warn at the reboot point instead of rebooting automatically (use it when you want to pick the reboot window yourself) |
 | `--auto-resume` | Install a systemd unit that resumes automatically after a reboot (optional). The unit's `ExecStart` carries `--to <currently resolved target major version>`, so after the reboot it will not go past that target |
+| `--clear-failed` | Clear the failure marker written by the driver after you have investigated (the original content is kept as `FAILED.bak-<timestamp>`); it only clears the driver's own marker and never touches the leapp one |
 
 ### 3. Three execution modes
 
@@ -142,7 +143,7 @@ Every time the driver starts it decides the next step by the **actual state of t
 | — | `scripts/lib/common.sh` | Common library: logging, version detection, leapp determination, target version resolution, preflight checks, reboots | — |
 | — | `scripts/lib/mirror.sh` | **Mirror speed test and switching**: selects the fastest source by the speed measured on this machine, restores automatically on failure | `MIRROR` in `state.env` |
 | — | `scripts/lib/audit.sh` | **Audit log**: structured event stream, step boundaries, snapshot and evidence retention, timeline summary | `audit/audit.log` and the like |
-| 01 | `scripts/01-prepare-centos7.sh` | **Base dependency precheck (install what is missing)** + baseline backup + probe of the mirror reachability + switch to the vault source + upgrade to 7.9.2009 | `backup/<timestamp>/`, `logs/prereq-install.log` |
+| 01 | `scripts/01-prepare-centos7.sh` | **Hard dependency precheck before switching the source (install what is missing)** + baseline backup + probe of the mirror reachability + switch to the vault source + upgrade to 7.9.2009 + **dependency completion (dnf bootstrapped with yum)** | `backup/<timestamp>/`, `logs/prereq-install.log` |
 | 02 | `scripts/02-prepare-elevate-el7.sh` | Write the ELevate el7 source, install leapp / leapp-upgrade / leapp-data-rocky | leapp available |
 | 03 | `scripts/03-preupgrade-el7toel8.sh` | 7→8 preupgrade, records the pre-upgrade IP baseline | `logs/03-preupgrade-el7toel8.out` |
 | 03b | `scripts/03b-fix-blockers-el7toel8.sh` | Uninstall removed drivers / answer the confirmation items / remove EL7 third-party packages | Blockers cleared |
@@ -248,13 +249,15 @@ The precheck has two tiers with different boundaries:
 | Tier | Call site | What is checked | What happens when something is missing |
 |---|---|---|---|
 | `pre` | `1.0` of 01 (**before** switching the source) | 6 hard dependencies: `bash yum rpm systemctl ip curl` | Try installing from the existing source first; if still missing, abort — **never switch the source blindly** |
-| `post` | `1.4` of 01 (**after** switching the source) | 25 required + 4 optional | Complete from the now-ready vault source; required missing → abort, optional missing → warn only |
+| `post` | `1.6` of 01 (**after switching the source and upgrading to 7.9**) | 25 required + 4 optional | Complete from the now-ready vault source; required missing → abort, optional missing → warn only |
 
-There is an ordering dependency inside `post`: `dnf` is itself the tool used to install the rest, so when it is missing it is **bootstrapped with `yum` first**, and only after that are the remaining dependencies installed with `dnf` (`dnf` on CentOS 7 comes from the `extras` repository, which the sources written in 1.3 already include).
+There are two ordering dependencies inside `post`. First, `dnf` is itself the tool used to install the rest, so when it is missing it is **bootstrapped with `yum` first** (`dnf` on CentOS 7 comes from the `extras` repository, which the sources written in 1.3 already include). Second, **this tier must run after `1.5 yum update` has brought the system to 7.9**: the dnf stack from the 7.9 vault cannot run on a userspace that has not been upgraded yet — measured on the real machine, `dnf --version` crashes with `ImportError: /lib64/libmodulemd.so.1: undefined symbol: g_log_structured_standard`; the machine had glib2 2.54.2 at the time (`nm -D --defined-only` finds 0 such symbols), while the vault `updates` provides 2.56.1-9.el7_9. So the dependency completion lives in `1.6`, not in `1.4`.
 
 The command-to-package mapping is not guessed; it is hardcoded by the actual RPM provider: `systemctl`→`systemd`, `ip`→`iproute`, `awk`→`gawk`, `nmcli`→`NetworkManager`, `lsblk`→`util-linux`, `ping`→`iputils`, while `sort/uniq/cut/tr/wc/date/uname/df/du/tee/sha256sum/readlink` all come from `coreutils`.
 
 The installation result **is decided by whether the command really exists**, not by the package manager exit code: after installing, everything is re-checked, and a still-missing required item calls `die`. The whole output is kept in `logs/prereq-install.log`, and the audit log records a `prereq` event.
+
+The package manager is chosen by **whether it can actually execute**, never by whether the command exists: `dnf_usable()` really runs `dnf --version` once. If dnf is still unusable after the install, it is first repaired with `yum reinstall dnf python2-libdnf libdnf`; if it is still unusable, the remaining dependencies are installed with `yum` instead and the audit log records `dnf_state=broken`. This does not block the run: on the CentOS 7 hop only `01` and `lib/mirror.sh` use dnf, and `mirror.sh` already falls back to `yum`.
 
 ---
 
@@ -331,7 +334,7 @@ After each hop ends, the driver automatically runs the corresponding verificatio
 
 ## 🐛 Script defects fixed in this round
 
-18 problems were found and fixed through the audit and the verification on the real machine. Item 1 is the most dangerous — it raises no error, it simply never blocks; items 9~18 were exposed by running the three hops on the real machine or during the wrap-up.
+19 problems were found and fixed through the audit and the verification on the real machine. Item 1 is the most dangerous — it raises no error, it simply never blocks; items 9~19 were exposed by running the three hops on the real machine or during the wrap-up.
 
 | # | Defect | Consequence | Fix |
 |---|---|---|---|
@@ -353,6 +356,7 @@ After each hop ends, the driver automatically runs the corresponding verificatio
 | 16 | 01's `yum update -y 2>&1 | tail -8` | The pipe replaces yum's exit code with `tail`'s, so a failed transaction does not fail the step; the only fallback is the "is the version 7.9" assertion, and on an idempotent re-run the version is 7.9 anyway, so a broken source also passes silently | Change it to a triple judgement of the exit code + the `Error`/`Failed` lines in the output + the version assertion, archive the full output as `logs/01-yum-update.log`, and write a `yum_update` audit event |
 | 17 | The service checks of 05 / 09 / 13 only print `systemctl is-active` and the count of failed units | The verification step takes no part in the pass/fail decision, which is the same as no gate at all; and the real reason `chronyd` shows inactive on Rocky 9/10 is that **the chrony package is not installed**, which is easily misread as a service failure | Add `service_gate()` to `scripts/lib/common.sh`: the mandatory services (sshd / NetworkManager) must be active; a unit that does not exist (package not installed) is skipped with a hint; optional services that are not active only warn; `systemctl --failed` must be 0; the result is written as a `service_gate` audit event. 05/09/13 change to `service_gate ... || die` |
 | 18 | Reusing the self-disabling `ExecStopPost` of #15 | systemd still executes `ExecStopPost` when it stops a oneshot that is **still activating** (measured by a probe on the real machine + the systemd v257 `service_enter_signal()` source: the STOP_SIGTERM / STOP_SIGKILL branches go straight to `service_enter_stop_post()`, and `service.c` has no shutdown exemption at all). So when 04/08/12 trigger the upgrade transaction reboot the unit gets disabled and **the next boot no longer resumes**, and the multi-hop chain breaks right after the first hop | Remove `ExecStopPost` from the unit; the disabling is now done explicitly by the driver: after the target major version is reached and 05/09/13 have run, `systemctl disable` is executed and a `resume_unit_disabled` audit event is written; failures are still disabled by `on_exit`; the reboot path (`REBOOTING=1`) keeps it enabled |
+| 19 | The `post` tier of the dependency precheck sits in `1.4` of 01 (**before** `yum update`), and picks the package manager with nothing but `command -v dnf` | After dnf is installed from the 7.9 vault, `command -v dnf` succeeds but `dnf --version` crashes outright: `ImportError: /lib64/libmodulemd.so.1: undefined symbol: g_log_structured_standard` (the machine had glib2 2.54.2 and `nm -D --defined-only` finds 0 such symbols, while the vault `updates` provides 2.56.1-9.el7_9). The precheck therefore picked an unusable package manager, and `01` failed as a whole and wrote a failure marker | Move the `post` tier to `1.6`, after `1.5` has brought the system to 7.9; add `dnf_usable()` (it really runs `dnf --version`) as the only basis for choosing the package manager; when it is unusable, first repair with `yum reinstall dnf python2-libdnf libdnf`, and if it is still unusable, fall back to `yum` and write `dnf_state=broken` |
 
 ---
 
@@ -386,7 +390,8 @@ Every key action of every step writes one structured audit event. When something
 | `state` | Every change of `state.env` |
 | `ip_baseline` / `ip_compare` | The pre-upgrade IP baseline and the comparison result |
 | `boot_entry` / `reboot` / `upgrade_staged` | Boot entries, reboot points, upgrade transaction readiness |
-| `prereq` | The base dependency precheck: tier (`pre` / `post`), the package manager actually used, the missing items, the installed packages, and the still-missing required and optional items |
+| `prereq` | The base dependency precheck: tier (`pre` / `post`), the package manager actually used, the dnf state (`installed` / `present` / `repaired` / `broken`), the missing items, the installed packages, and the still-missing required and optional items |
+| `clear_failed` | The driver failure marker was cleared with `--clear-failed` (the original content is kept as `FAILED.bak-*`) |
 | `preflight` / `snapshot` | The preflight check results and the rpm snapshots |
 | `failure` / `evidence` / `evidence_missing` | Failures and evidence retention |
 
