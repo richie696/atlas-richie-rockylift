@@ -110,8 +110,14 @@ if ! yum update -y > "$UPDATELOG" 2>&1; then
   die "yum update 事务失败（退出码非 0），详见 $UPDATELOG"
 fi
 tail -8 "$UPDATELOG"
-if grep -qE '^(Error|Failed|错误|失败)' "$UPDATELOG"; then
-  grep -nE '^(Error|Failed|错误|失败)' "$UPDATELOG" | head -10
+# 【2026-12-13 真机修正】门禁不能把 yum/Python 的 locale 警告当成错误：
+#   非交互 SSH 会话里 yum 第一行就会打 `Failed to set locale, defaulting to C`，
+#   它以 `Failed` 开头，会被下面的正则命中。真机实测：事务退出码 0、日志末行是
+#   `Complete!`、系统已到 7.9.2009、新内核 3.10.0-1160.119.1.el7_9 已装好，
+#   却因为这一行被整步判失败。所以先滤掉已知良性行，剩下还有命中才算真的出错。
+ERRLINES=$(grep -nE '^(Error|Failed|错误|失败)' "$UPDATELOG" | grep -v 'Failed to set locale' || true)
+if [ -n "$ERRLINES" ]; then
+  echo "$ERRLINES" | head -10
   die "yum update 输出含错误行，详见 $UPDATELOG"
 fi
 VER=$(sed -n 's/.*release \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' /etc/centos-release | head -1)
