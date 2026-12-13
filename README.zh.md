@@ -63,7 +63,7 @@ bash run-upgrade.sh              # 真正执行；到重启点会自己重启
 | `--audit` | 打印审计时间线、关键决策、异常与证据路径 |
 | `--to N` | 目标大版本，默认 `10`；`--to 9` 表示只升到 Rocky 9 就停。与 `--auto-resume` 合用时，该目标会被写进续跑单元的 `ExecStart`（见下方说明） |
 | `--no-reboot` | 到重启点只提示，不自动重启（想自己挑窗口重启时用） |
-| `--auto-resume` | 装一个 systemd 单元，重启后自动续跑（可选）。单元的 `ExecStart` 带 `--to <当前解析出的目标大版本>`，重启后不会越过该目标继续升级 |
+| `--auto-resume` | **一条命令跑到底**：装好 systemd 续跑单元后**立即由它启动本次升级**，驱动从第一跳起就跑在 systemd 之下，之后每次重启自动续跑。单元的 `ExecStart` 带 `--to <当前解析出的目标大版本>`，重启后不会越过该目标继续升级 |
 | `--clear-failed` | 排查完后清掉驱动写下的失败标记（原内容另存为 `FAILED.bak-<时间戳>`）；只清驱动自己的，不碰 leapp 的失败标记 |
 
 ### 3. 三种执行形态
@@ -71,7 +71,7 @@ bash run-upgrade.sh              # 真正执行；到重启点会自己重启
 | 形态 | 命令 | 适用场景 |
 |---|---|---|
 | 驱动全自动 | `bash run-upgrade.sh` | 常规升级；重启后重复执行同一条命令 |
-| 驱动 + 自动续跑 | 先 `bash run-upgrade.sh --auto-resume [--to N]`，之后重启自动续跑 | 多跳长链路、想少人工干预；失败会自动停用单元并留失败标记，不会无限重启 |
+| 驱动 + 自动续跑（推荐） | `bash run-upgrade.sh --auto-resume [--to N]` 一条命令 | 多跳长链路、想零人工干预；装完单元立即开跑，之后每次重启自动续跑；失败会自动停用单元并留失败标记，不会无限重启 |
 | 逐步手工 | `bash scripts/10-prepare-el9toel10.sh`、`bash scripts/11-preupgrade-el9toel10.sh` … | 排障、只想做某一跳、想逐步确认 |
 
 #### `--auto-resume` 与 `--to` 组合时的目标语义

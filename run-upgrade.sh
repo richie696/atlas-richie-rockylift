@@ -9,7 +9,7 @@
 #   bash run-upgrade.sh --audit         打印审计时间线、关键决策与异常
 #   bash run-upgrade.sh --to 10         目标大版本（默认 10）
 #   bash run-upgrade.sh --no-reboot     到重启点只提示，不自动重启
-#   bash run-upgrade.sh --auto-resume   装 systemd 单元，重启后自动续跑（可选）
+#   bash run-upgrade.sh --auto-resume   装 systemd 单元并立即由它启动升级（一条命令跑到底）
 #   bash run-upgrade.sh --clear-failed  排查完后清掉驱动失败标记（原内容另存为 .bak-*）
 #
 # 【设计要点】
@@ -239,6 +239,13 @@ EOF
   #   · 任一步失败 -> on_exit 写失败标记并 disable；
   #   · 重启路径（REBOOTING=1）-> 不 disable，保证重启后继续续跑。
   log_info "已安装并启用 $UNIT：重启后自动续跑；正常到达目标或失败时由驱动显式停用，不会重复执行"
+  # 【一键】装完单元立刻由它启动本次升级，一条命令就能跑完整条多跳链：
+  #   驱动从第一跳起就运行在 systemd 之下，之后每次重启由单元自动续跑，
+  #   不需要人再敲第二条命令。systemctl start 对 oneshot 会一直等到单元结束
+  #   （或被升级重启打断），语义与前台直接跑驱动一致。
+  log_info "立即由 $UNIT 启动本次升级（一条命令跑到底）"
+  systemctl start rocky-upgrade-resume.service \
+    || die "续跑单元启动失败，见 journalctl -u rocky-upgrade-resume.service"
   exit 0
 fi
 

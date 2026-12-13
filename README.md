@@ -63,7 +63,7 @@ bash run-upgrade.sh              # actually execute; it reboots by itself at the
 | `--audit` | Print the audit timeline, key decisions, anomalies and evidence paths |
 | `--to N` | Target major version, default `10`; `--to 9` means upgrade only up to Rocky 9 and stop. When used together with `--auto-resume`, that target is written into the `ExecStart` of the resume unit (see the description below) |
 | `--no-reboot` | Only warn at the reboot point instead of rebooting automatically (use it when you want to pick the reboot window yourself) |
-| `--auto-resume` | Install a systemd unit that resumes automatically after a reboot (optional). The unit's `ExecStart` carries `--to <currently resolved target major version>`, so after the reboot it will not go past that target |
+| `--auto-resume` | **One command all the way**: after installing the systemd resume unit it **immediately starts this upgrade through it**, so the driver runs under systemd from the first hop and every later reboot resumes automatically. The unit's `ExecStart` carries `--to <currently resolved target major version>`, so after the reboot it will not go past that target |
 | `--clear-failed` | Clear the failure marker written by the driver after you have investigated (the original content is kept as `FAILED.bak-<timestamp>`); it only clears the driver's own marker and never touches the leapp one |
 
 ### 3. Three execution modes
@@ -71,7 +71,7 @@ bash run-upgrade.sh              # actually execute; it reboots by itself at the
 | Mode | Command | Applicable scenario |
 |---|---|---|
 | Fully automatic driver | `bash run-upgrade.sh` | Regular upgrade; re-run the same command after the reboot |
-| Driver + auto-resume | First `bash run-upgrade.sh --auto-resume [--to N]`, then reboots resume automatically | Long multi-hop chains, wanting less manual intervention; on failure the unit is disabled automatically and a failure marker is left, so there is no infinite reboot loop |
+| Driver + auto-resume (recommended) | A single command: `bash run-upgrade.sh --auto-resume [--to N]` | Long multi-hop chains, wanting zero manual intervention; the unit starts the run right after it is installed and every later reboot resumes automatically; on failure the unit is disabled automatically and a failure marker is left, so there is no infinite reboot loop |
 | Step by step manually | `bash scripts/10-prepare-el9toel10.sh`, `bash scripts/11-preupgrade-el9toel10.sh` … | Troubleshooting, only wanting to do one hop, wanting to confirm step by step |
 
 #### Target semantics when `--auto-resume` is combined with `--to`
