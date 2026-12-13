@@ -280,22 +280,32 @@ if kernel_reboot_pending; then
   exit 0
 fi
 
-# ---- 到达目标 ----
-if [ "$OS_ID" = "rocky" ] && [ "${OS_MAJOR:-0}" -ge "$TARGET_MAJOR" ]; then
-  log_info "已达目标大版本 Rocky $OS_MAJOR，执行对应验证脚本"
+# ---- 每跳升级后先做该跳验收，再决定是否继续 ----
+# 【2026-12-13 真机发现】原来 05/09 只在「到达目标大版本」分支里跑，所以 --to 10 的
+#   多跳链里，7→8 和 8→9 之后根本没有验收：本次真机 20:13 升到 Rocky 8.10 后，
+#   日志里没有「步骤 05」/ service_gate / ip_compare，审计里也只有 pre-el7 快照、
+#   没有 post-el8，驱动直接进了 06。
+#   后果：某一跳把系统搞坏（IP 变了、sshd 没起来）不会被当场发现，而是带着坏底座
+#   继续跑下一跳；而且下一跳的 record_ip_baseline 会覆盖掉原始 CentOS 7 的基线。
+#   现在：只要当前是 Rocky，就先跑对应大版本的验收脚本；只有到达目标才停用单元。
+if [ "$OS_ID" = "rocky" ]; then
+  log_info "当前 Rocky $OS_MAJOR：先执行该跳验收脚本"
   case "$OS_MAJOR" in
     8)  run_step 05-verify-el8.sh ;;
     9)  run_step 09-verify-el9.sh ;;
     10) run_step 13-verify-el10.sh ;;
     *)  log_warn "没有适用于 Rocky $OS_MAJOR 的验证脚本，跳过验证" ;;
   esac
-  # 续跑正常结束：显式停用续跑单元（原因见 --auto-resume 处的说明，不能交给 ExecStopPost）
-  if [ "$MODE" != dry ] && systemctl disable rocky-upgrade-resume.service 2>/dev/null; then
-    audit_event resume_unit_disabled "reason=target_reached" "major=$OS_MAJOR"
-    log_info "续跑单元 rocky-upgrade-resume.service 已停用（正常到达目标），下次重启不再重复执行"
+  if [ "${OS_MAJOR:-0}" -ge "$TARGET_MAJOR" ]; then
+    # 续跑正常结束：显式停用续跑单元（原因见 --auto-resume 处的说明，不能交给 ExecStopPost）
+    if [ "$MODE" != dry ] && systemctl disable rocky-upgrade-resume.service 2>/dev/null; then
+      audit_event resume_unit_disabled "reason=target_reached" "major=$OS_MAJOR"
+      log_info "续跑单元 rocky-upgrade-resume.service 已停用（正常到达目标），下次重启不再重复执行"
+    fi
+    log_info "全部完成"
+    exit 0
   fi
-  log_info "全部完成"
-  exit 0
+  log_info "Rocky $OS_MAJOR 验收通过，继续向 Rocky $TARGET_MAJOR 推进"
 fi
 
 # ---- 分派 ----

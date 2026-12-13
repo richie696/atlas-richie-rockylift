@@ -334,7 +334,7 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 
 ## 🐛 本轮修掉的脚本缺陷
 
-审计与真机验证中发现并修掉的 23 处问题。第 1 项最危险——它不报错，只是永远不拦；第 9~23 项是三跳真机跑出来或收尾时暴露的。
+审计与真机验证中发现并修掉的 24 处问题。第 1 项最危险——它不报错，只是永远不拦；第 9~24 项是三跳真机跑出来或收尾时暴露的。
 
 | # | 缺陷 | 后果 | 修法 |
 |---|---|---|---|
@@ -361,6 +361,7 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 | 21 | `next_action()` 里 `rpm -q --qf` 的格式串漏了 `\n` | 装了多内核时 rpm 把所有内核版本连成一行，`sort -V \| tail -1` 只看到一行，`--status` 的「已安装」显示成 `3.10.0-862.el7.x86_643.10.0-1160.119.1.el7.x86_64`，并原样写进审计的 `decision` 事件 | 格式串补 `\n`（与 `kernel_reboot_pending()` 保持一致） |
 | 22 | `dnf_usable()` 直接跑 `dnf --version`，没有固定 locale | 中文 locale 下 `dnf --version` 会崩：`dnf/cli/cli.py:137 print_versions` 调 `sm_ui_time(pkg.installtime)`，在 zh_CN 下把日期格式化成「2026年12月13日」，第 4 个字节是「年」（0xe5），Python 2 用 ascii 解码就抛 `UnicodeDecodeError`。本机 `/etc/locale.conf` 就是 `LANG="zh_CN.UTF-8"`，systemd 会把它传给续跑单元里的驱动进程，于是 dnf 被误判不可用，还多跑一次无谓的 `yum reinstall` | 所有 dnf 版本探测一律带 `LC_ALL=C LANG=C`（实测能覆盖 `LANG=zh_CN.UTF-8` 并返回 0）。边界已实测：`repolist` / `list` / `check-update` / `makecache` 在中文 locale 下本来就正常，只有 `--version` 会崩 |
 | 23 | `03b` 的 3b.1 写死只查 `pata_acpi` / `ata_piix` | 真机上 leapp 报的已移除驱动是 `floppy`（已加载、0 占用），脚本却打印「驱动状态 OK」，预检仍被 `Leapp detected loaded kernel drivers which have been removed in RHEL 8` 这个 inhibitor 挡住，3 轮复检后整条链停下 | 改为从 `/var/log/leapp/leapp-report.txt` 解析被移除的驱动清单（写死的两个只作兜底）；对每个仍加载的驱动先写 `/etc/modprobe.d/leapp-removed-<驱动>.conf` 拉黑（`floppy` 是 udev 探测到虚拟软驱后自动加载的，只卸载会被重新拉起来），再 `modprobe -r`，失败则 `dracut -f` 后重试 |
+| 24 | `05` / `09` 只在「到达目标大版本」分支里跑（`OS_MAJOR >= TARGET_MAJOR`） | `--to 10` 的多跳链里，7→8 和 8→9 之后完全不验收：真机 20:13 升到 Rocky 8.10 后，日志里没有「步骤 05」/ `service_gate` / `ip_compare`，审计里只有 `pre-el7` 快照、没有 `post-el8`，驱动直接进了 `06`。某一跳把系统搞坏（IP 变了、sshd 没起来）不会被当场发现，而且下一跳的 `record_ip_baseline` 会覆盖掉原始 CentOS 7 基线 | 改为「只要当前是 Rocky 就先跑对应大版本的验收脚本」，只有到达目标大版本才停用续跑单元 |
 
 ---
 
