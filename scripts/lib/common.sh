@@ -633,7 +633,8 @@ cleanup_upgrade_leftovers() {
   systemctl reset-failed "$LEAPP_RESUME_UNIT" >/dev/null 2>&1 || true
   # 驱动自己的续跑单元：到达目标后会 disable，但失败过的单元会一直留 failed 状态。
   systemctl reset-failed rocky-upgrade-resume.service >/dev/null 2>&1 || true
-  audit_event cleanup_leftovers "leapp_resume_removed=$removed" "failed_units_now=$(systemctl --failed --no-legend 2>/dev/null | grep -c . || echo 0)"
+  # grep -c 在 0 命中时退出码为 1，不能再接 `|| echo 0`（会写出 "0 0" 进审计）。
+  audit_event cleanup_leftovers "leapp_resume_removed=$removed" "failed_units_now=$(systemctl --failed --no-legend 2>/dev/null | grep -c . || true)"
 }
 
 # ---- 审计日志（必须先于 mirror.sh：镜像决策要写审计事件）----
