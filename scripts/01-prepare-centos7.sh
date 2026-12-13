@@ -129,7 +129,7 @@ echo "===== 1.6 基础依赖补齐（dnf 由 yum 引导安装，其余改用 dnf
 # 必须放在 1.5 之后：只有系统已经是 7.9（glib2 2.56.x），7.9 vault 的 dnf 栈才跑得起来。
 ensure_prereqs post
 if dnf_usable; then
-  log_info "dnf 可用：$(dnf --version 2>&1 | head -1)"
+  log_info "dnf 可用：$(LC_ALL=C LANG=C dnf --version 2>&1 | head -1)"
 else
   log_warn "dnf 不可用（详见 $LOGDIR/prereq-install.log）：其余依赖已改用 yum 安装"
 fi

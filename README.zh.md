@@ -334,7 +334,7 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 
 ## 🐛 本轮修掉的脚本缺陷
 
-审计与真机验证中发现并修掉的 21 处问题。第 1 项最危险——它不报错，只是永远不拦；第 9~21 项是三跳真机跑出来或收尾时暴露的。
+审计与真机验证中发现并修掉的 22 处问题。第 1 项最危险——它不报错，只是永远不拦；第 9~22 项是三跳真机跑出来或收尾时暴露的。
 
 | # | 缺陷 | 后果 | 修法 |
 |---|---|---|---|
@@ -359,6 +359,7 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 | 19 | 依赖预检的 `post` 档放在 01 的 `1.4`（`yum update` **之前**），且只用 `command -v dnf` 判断包管理器 | 从 7.9 vault 装上 dnf 后 `command -v dnf` 成功，但 `dnf --version` 直接崩：`ImportError: /lib64/libmodulemd.so.1: undefined symbol: g_log_structured_standard`（本机 glib2 2.54.2，`nm -D --defined-only` 查该符号结果为 0；vault 的 updates 提供 2.56.1-9.el7_9）。预检于是选了一个不可用的包管理器，`01` 整步失败并写下失败标记 | `post` 档挪到 `1.5` 升到 7.9 之后的 `1.6`；新增 `dnf_usable()`（真跑一次 `dnf --version`）作为选包管理器的唯一依据，不可用先 `yum reinstall dnf python2-libdnf libdnf` 修一次，仍不可用则改用 `yum` 并写 `dnf_state=broken` |
 | 20 | 01 的 `1.5` 错误行门禁 `^(Error\|Failed\|错误\|失败)` 会命中良性 locale 警告 | 非交互 SSH 会话里 yum 第一行就是 `Failed to set locale, defaulting to C`，以 `Failed` 开头。真机实测事务退出码 0、日志末行是 `Complete!`、系统已到 7.9.2009、新内核 3.10.0-1160.119.1.el7_9 已装好，却因为这一行整步判失败并写下失败标记 | 先滤掉已知良性行（`grep -v 'Failed to set locale'`），剩下还有命中才 `die`；命中行照旧打印留证 |
 | 21 | `next_action()` 里 `rpm -q --qf` 的格式串漏了 `\n` | 装了多内核时 rpm 把所有内核版本连成一行，`sort -V \| tail -1` 只看到一行，`--status` 的「已安装」显示成 `3.10.0-862.el7.x86_643.10.0-1160.119.1.el7.x86_64`，并原样写进审计的 `decision` 事件 | 格式串补 `\n`（与 `kernel_reboot_pending()` 保持一致） |
+| 22 | `dnf_usable()` 直接跑 `dnf --version`，没有固定 locale | 中文 locale 下 `dnf --version` 会崩：`dnf/cli/cli.py:137 print_versions` 调 `sm_ui_time(pkg.installtime)`，在 zh_CN 下把日期格式化成「2026年12月13日」，第 4 个字节是「年」（0xe5），Python 2 用 ascii 解码就抛 `UnicodeDecodeError`。本机 `/etc/locale.conf` 就是 `LANG="zh_CN.UTF-8"`，systemd 会把它传给续跑单元里的驱动进程，于是 dnf 被误判不可用，还多跑一次无谓的 `yum reinstall` | 所有 dnf 版本探测一律带 `LC_ALL=C LANG=C`（实测能覆盖 `LANG=zh_CN.UTF-8` 并返回 0）。边界已实测：`repolist` / `list` / `check-update` / `makecache` 在中文 locale 下本来就正常，只有 `--version` 会崩 |
 
 ---
 

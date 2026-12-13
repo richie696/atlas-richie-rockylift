@@ -399,8 +399,22 @@ prereq_pkg() {
 #   结论：7.9 的 dnf 栈装到还没升到 7.9 的用户空间上必然不可用。
 #   处置：01 把 post 档挪到「1.5 yum update 升到 7.9」之后的 1.6；
 #   并且选包管理器一律看「能不能执行」，绝不只看「命令在不在」。
+#
+# 【2026-12-13 真机实测，同一台机器，dnf 装得完全正确时】
+#   即使 dnf 没问题，`dnf --version` 在中文 locale 下也会崩：
+#     File "/usr/lib/python2.7/site-packages/dnf/cli/cli.py", line 137, in print_versions
+#       sm_ui_time(pkg.installtime)))
+#     UnicodeDecodeError: 'ascii' codec can't decode byte 0xe5 in position 4
+#   sm_ui_time 在 zh_CN 下把日期格式化成「2026年12月13日」，第 4 个字节正是「年」
+#   （0xe5 开头），Python 2 再用 ascii 解码就抛异常。本机 /etc/locale.conf 就是
+#   LANG="zh_CN.UTF-8"，systemd 会把它传给续跑单元里的驱动进程，于是 dnf_usable
+#   误判「不可用」，还会多跑一次无谓的 yum reinstall。
+#   实测边界：repolist / list / check-update / makecache 在中文 locale 下全部正常，
+#   只有 --version 会崩；LC_ALL=C 能覆盖 LANG 并让 --version 返回 0。
+#   所以凡是探测 dnf 版本，一律用 ASCII 安全 locale。
 dnf_usable() {
-  command -v dnf >/dev/null 2>&1 && dnf --version >/dev/null 2>&1
+  command -v dnf >/dev/null 2>&1 || return 1
+  LC_ALL=C LANG=C dnf --version >/dev/null 2>&1
 }
 
 PREREQ_PRE="bash yum rpm systemctl ip curl"
@@ -442,13 +456,13 @@ ensure_prereqs() {
     if dnf_usable; then
       pm=dnf
     else
-      log_warn "dnf 存在但不可用：$(dnf --version 2>&1 | tail -1)"
+      log_warn "dnf 存在但不可用：$(LC_ALL=C LANG=C dnf --version 2>&1 | tail -1)"
       log_info "用 yum 重装 dnf 栈（dnf / python2-libdnf / libdnf）后再验一次"
       yum reinstall -y dnf python2-libdnf libdnf >>"$logf" 2>&1 || log_warn "yum reinstall 返回非 0，继续复核"
       if dnf_usable; then
         dnf_state=repaired
         pm=dnf
-        log_info "dnf 重装后可用：$(dnf --version 2>&1 | head -1)"
+        log_info "dnf 重装后可用：$(LC_ALL=C LANG=C dnf --version 2>&1 | head -1)"
       else
         dnf_state=broken
         pm=yum
