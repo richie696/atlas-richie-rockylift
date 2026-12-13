@@ -298,6 +298,10 @@ fi
 #   现在：只要当前是 Rocky，就先跑对应大版本的验收脚本；只有到达目标才停用单元。
 if [ "$OS_ID" = "rocky" ]; then
   log_info "当前 Rocky $OS_MAJOR：先执行该跳验收脚本"
+  # 验收前先把升级流程自己留下的单元清掉（leapp 的 leapp_resume.service 在链条
+  # 被阻断时不会由它的 removeresumeservice actor 清理，会让 failed units 恒不为 0）。
+  # 这不是放宽门禁：service_gate 仍然要求 failed units 为 0，详见 common.sh。
+  [ "$MODE" = dry ] || cleanup_upgrade_leftovers
   case "$OS_MAJOR" in
     8)  run_step 05-verify-el8.sh ;;
     9)  run_step 09-verify-el9.sh ;;

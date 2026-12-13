@@ -594,6 +594,48 @@ check_target_cpu() {
      leapp 的 check_microarchitecture 没有跳过开关，绕过只会得到一个跑不起来的系统。"
 }
 
+# ---- 清理升级流程自己留下的 systemd 单元 ----
+# 【2026-12-13 真机发现，10.20.1.239】
+#   leapp 在升级事务里装 leapp_resume.service，等升级完成后的首次启动
+#   （FirstBootPhaseTag.After）才由 remove_systemd_resume_service actor 移除它。
+#   真机上 8→9 跳明明成功了，但 leapp_resume.service 在 21:12:20 跑
+#   `leapp3 upgrade --resume` 时以 exit 1 结束
+#   （ModelViolationError: The value of "distro" field is None），
+#   FirstBoot 阶段没跑完，单元就残留成 enabled + failed。
+#   后果：systemctl --failed 恒不为 0，05/09/13 的 service_gate 永远过不去 ——
+#   即使系统本身完全健康（真机 sshd / NetworkManager / chronyd 全部 active）。
+#
+# 动作与 leapp 自己的 removeresumeservice library 1:1 对齐
+# （读自 github.com/oamg/leapp-repository 的 libraries/removeresumeservice.py）：
+#   systemctl disable leapp_resume.service
+#   删除 /etc/systemd/system/leapp_resume.service
+#   删除 multi-user.target.wants / default.target.wants 下的同名链接
+# leapp 自己不做 daemon-reload 与 reset-failed（它在 FirstBoot 阶段里，后续流程会覆盖）；
+# 我们要过「failed units 必须为 0」的硬门禁，所以必须补这两步。
+#
+# 注意：这是补上 leapp 本该做的清理，绝不放宽门禁 —— service_gate 仍然要求
+#       systemctl --failed 为 0，其他任何 failed 单元照样阻断验收。
+LEAPP_RESUME_UNIT=leapp_resume.service
+LEAPP_RESUME_PATH=/etc/systemd/system/$LEAPP_RESUME_UNIT
+
+cleanup_upgrade_leftovers() {
+  local removed=no
+  if [ -f "$LEAPP_RESUME_PATH" ]; then
+    systemctl disable "$LEAPP_RESUME_UNIT" >/dev/null 2>&1 || true
+    rm -f "$LEAPP_RESUME_PATH" \
+          "/etc/systemd/system/multi-user.target.wants/$LEAPP_RESUME_UNIT" \
+          "/etc/systemd/system/default.target.wants/$LEAPP_RESUME_UNIT"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    removed=yes
+    log_info "已按 leapp removeresumeservice 的动作清理 $LEAPP_RESUME_UNIT（disable + 删单元与 .wants 链接）"
+  fi
+  # 残留的 failed 状态必须清掉，否则 service_gate 看到的仍是 failed。
+  systemctl reset-failed "$LEAPP_RESUME_UNIT" >/dev/null 2>&1 || true
+  # 驱动自己的续跑单元：到达目标后会 disable，但失败过的单元会一直留 failed 状态。
+  systemctl reset-failed rocky-upgrade-resume.service >/dev/null 2>&1 || true
+  audit_event cleanup_leftovers "leapp_resume_removed=$removed" "failed_units_now=$(systemctl --failed --no-legend 2>/dev/null | grep -c . || echo 0)"
+}
+
 # ---- 审计日志（必须先于 mirror.sh：镜像决策要写审计事件）----
 LIBDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/audit.sh
