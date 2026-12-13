@@ -350,6 +350,122 @@ leapp_upgrade_staged() {
   compgen -G "/boot/initramfs-upgrade*.img" >/dev/null 2>&1
 }
 
+# ---- 基础环境依赖：检查 + 缺失即装 ----
+# 为什么需要：最小化安装的 CentOS 7 常常缺 python3 / dnf / grubby。
+#   缺了不报错、只是静默降级 —— 例如 mirror_switch_rocky 在无 python3 时只
+#   log_warn「保持现有源」，升级事务随后可能在目标用户空间构建阶段抓不到包。
+#   所以必须在第一跳开始前补齐，而不是等某一跳失败再回头查。
+#
+# 用法：
+#   ensure_prereqs pre    换源前：只检查「不装就无法安全换源」的硬依赖；
+#                         缺了先用现有源尝试安装，仍缺则终止（绝不盲换源）。
+#   ensure_prereqs post   换源后：用已就绪的源补齐全部依赖；
+#                         dnf 本身用 yum 引导安装，装好后其余依赖改用 dnf。
+#
+# 命令 → 提供它的包（CentOS 7 / RHEL 7 系）
+prereq_pkg() {
+  case "$1" in
+    bash) echo bash ;;
+    yum) echo yum ;;
+    rpm) echo rpm ;;
+    systemctl) echo systemd ;;
+    ip) echo iproute ;;
+    curl) echo curl ;;
+    awk) echo gawk ;;
+    sed) echo sed ;;
+    grep) echo grep ;;
+    find) echo findutils ;;
+    tar) echo tar ;;
+    gzip) echo gzip ;;
+    nmcli) echo NetworkManager ;;
+    python3) echo python3 ;;
+    dnf) echo dnf ;;
+    grubby) echo grubby ;;
+    lsblk) echo util-linux ;;
+    ping) echo iputils ;;
+    sort|uniq|cut|tr|wc|date|uname|df|du|tee|sha256sum|readlink) echo coreutils ;;
+    *) echo "" ;;
+  esac
+}
+
+PREREQ_PRE="bash yum rpm systemctl ip curl"
+PREREQ_REQUIRED="bash yum rpm systemctl ip curl awk sed grep sort uniq find du df date uname tr cut wc tee tar gzip nmcli python3 dnf"
+PREREQ_OPTIONAL="sha256sum grubby lsblk ping"
+
+_prereq_missing() {
+  local out="" c
+  for c in $1; do
+    command -v "$c" >/dev/null 2>&1 || out="$out $c"
+  done
+  echo "${out# }"
+}
+
+ensure_prereqs() {
+  local mode="${1:-post}" list missing pkgs="" pm c pkg still req_still="" opt_still="" logf
+  case "$mode" in
+    pre)  list="$PREREQ_PRE" ;;
+    post) list="$PREREQ_REQUIRED $PREREQ_OPTIONAL" ;;
+    *)    die "ensure_prereqs: 未知模式 $mode（只支持 pre / post）" ;;
+  esac
+  logf="$LOGDIR/prereq-install.log"
+  mkdir -p "$LOGDIR"
+
+  missing=$(_prereq_missing "$list")
+  if [ -z "$missing" ]; then
+    log_info "基础依赖齐备（mode=$mode）"
+    audit_event prereq "mode=$mode" "missing=none" "installed=none" "still_required=none" "still_optional=none"
+    return 0
+  fi
+  log_warn "缺少基础依赖（mode=$mode）：$missing"
+
+  # dnf 是后续装依赖的工具本身：post 阶段若缺，先用 yum 引导安装
+  if [ "$mode" = post ] && ! command -v dnf >/dev/null 2>&1; then
+    log_info "缺少 dnf：先用 yum 引导安装（装好后其余依赖改用 dnf）"
+    if yum install -y dnf >>"$logf" 2>&1; then
+      log_info "dnf 已装好：$(command -v dnf)"
+    else
+      tail -15 "$logf" 2>/dev/null
+      die "dnf 引导安装失败（yum），详见 $logf"
+    fi
+  fi
+  if command -v dnf >/dev/null 2>&1; then pm=dnf; else pm=yum; fi
+
+  missing=$(_prereq_missing "$list")
+  if [ -n "$missing" ]; then
+    for c in $missing; do
+      pkg=$(prereq_pkg "$c")
+      [ -n "$pkg" ] && pkgs="$pkgs $pkg"
+    done
+    pkgs=$(printf '%s\n' $pkgs | sort -u | tr '\n' ' ')
+    log_info "用 $pm 安装缺失依赖对应的包：$pkgs"
+    if ! $pm install -y $pkgs >>"$logf" 2>&1; then
+      tail -15 "$logf" 2>/dev/null
+      log_warn "$pm 安装返回非 0，继续复核实际还缺什么"
+    fi
+  fi
+
+  still=$(_prereq_missing "$list")
+  for c in $still; do
+    case " $PREREQ_OPTIONAL " in
+      *" $c "*) opt_still="$opt_still $c" ;;
+      *)        req_still="$req_still $c" ;;
+    esac
+  done
+  req_still="${req_still# }"; opt_still="${opt_still# }"
+
+  audit_event prereq "mode=$mode" "pm=$pm" "missing=${missing// /,}" "installed=${pkgs// /,}" "still_required=${req_still:-none}" "still_optional=${opt_still:-none}"
+
+  [ -n "$opt_still" ] && log_warn "可选依赖仍缺失（不阻断）：$opt_still"
+  if [ -n "$req_still" ]; then
+    if [ "$mode" = pre ]; then
+      die "必需依赖仍缺失：$req_still（mode=pre，pm=$pm，详见 $logf）；换源前无法自举，请先手工安装或提供可用源"
+    fi
+    die "必需依赖仍缺失：$req_still（mode=$mode，pm=$pm，详见 $logf）"
+  fi
+  log_info "基础依赖已补齐（mode=$mode）"
+  return 0
+}
+
 # ---- 审计日志（必须先于 mirror.sh：镜像决策要写审计事件）----
 LIBDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/audit.sh

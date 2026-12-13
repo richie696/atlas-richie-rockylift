@@ -1,6 +1,6 @@
 #!/bin/bash
 # ==========================================================================
-# 步骤 01  CentOS 7.x 准备：基线备份 + 换源 + 装 dnf + 升到 7.9.2009
+# 步骤 01  CentOS 7.x 准备：依赖预检 + 基线备份 + 换源 + 装 dnf + 升到 7.9.2009
 # --------------------------------------------------------------------------
 # 前置：机器为 CentOS 7.5 ~ 7.9
 # 幂等：可重复执行；每次执行前会重新备份仓库配置
@@ -33,6 +33,9 @@ detect_os
 [ "$OS_ID" = "centos" ] && [ "$OS_MAJOR" = "7" ] || die "当前不是 CentOS 7（ID=$OS_ID MAJOR=$OS_MAJOR），终止"
 log_info "系统: ${OS_NAME} ${OS_VERSION_ID}  内核: $(uname -r)"
 log_info "使用镜像: $MIRROR"
+
+echo "===== 1.0 换源前硬依赖检查（缺了无法安全换源）====="
+ensure_prereqs pre
 
 echo "===== 1.1 探测镜像可达性（先探后换）====="
 for repo in os updates extras; do
@@ -88,11 +91,10 @@ enabled=0
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-7
 EOF
 
-echo "===== 1.4 安装 dnf（EL7 上跑 leapp 的硬依赖）====="
+echo "===== 1.4 基础依赖补齐（dnf 由 yum 引导安装，其余改用 dnf）====="
 yum clean all >/dev/null 2>&1
 yum makecache 2>&1 | tail -3
-yum install -y dnf 2>&1 | tail -5 || die "dnf 安装失败"
-command -v dnf >/dev/null 2>&1 || die "dnf 仍不可用"
+ensure_prereqs post
 dnf --version 2>&1 | head -2
 
 echo "===== 1.5 升级系统到 7.9.2009 ====="

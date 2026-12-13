@@ -142,7 +142,7 @@ Every time the driver starts it decides the next step by the **actual state of t
 | — | `scripts/lib/common.sh` | Common library: logging, version detection, leapp determination, target version resolution, preflight checks, reboots | — |
 | — | `scripts/lib/mirror.sh` | **Mirror speed test and switching**: selects the fastest source by the speed measured on this machine, restores automatically on failure | `MIRROR` in `state.env` |
 | — | `scripts/lib/audit.sh` | **Audit log**: structured event stream, step boundaries, snapshot and evidence retention, timeline summary | `audit/audit.log` and the like |
-| 01 | `scripts/01-prepare-centos7.sh` | Baseline backup + probe of the mirror reachability + switch to the vault source + install dnf + upgrade to 7.9.2009 | `backup/<timestamp>/` |
+| 01 | `scripts/01-prepare-centos7.sh` | **Base dependency precheck (install what is missing)** + baseline backup + probe of the mirror reachability + switch to the vault source + upgrade to 7.9.2009 | `backup/<timestamp>/`, `logs/prereq-install.log` |
 | 02 | `scripts/02-prepare-elevate-el7.sh` | Write the ELevate el7 source, install leapp / leapp-upgrade / leapp-data-rocky | leapp available |
 | 03 | `scripts/03-preupgrade-el7toel8.sh` | 7→8 preupgrade, records the pre-upgrade IP baseline | `logs/03-preupgrade-el7toel8.out` |
 | 03b | `scripts/03b-fix-blockers-el7toel8.sh` | Uninstall removed drivers / answer the confirmation items / remove EL7 third-party packages | Blockers cleared |
@@ -239,7 +239,25 @@ After a successful upgrade leapp removes the upgrade initramfs and the correspon
 
 After the upgrade to Rocky 10 the el9 leapp toolchain is already unusable (in measurement `leapp --version` reports `importlib StopIteration` directly, and the python3.9 interpreter is gone as well). But it cannot be removed on the intermediate hops, otherwise the next hop has no tooling. So the cleanup is placed only in 13, and the comment in 13 explicitly states "in the `--to 9` scenario use 09, do not run the cleanup of this step".
 
+### 9. CentOS 7 base dependency precheck: install what is missing instead of waiting for a hop to fail
+
+A minimally installed CentOS 7 often lacks `python3` / `dnf` / `grubby`. A missing one **does not raise an error, it silently degrades** — for example `mirror_switch_rocky` without `python3` only emits a `log_warn` "keeping the existing source" and carries on, and the upgrade transaction may then fail to fetch packages while building the target userspace. So the dependencies must be completed before the first hop starts, not looked into after some hop fails.
+
+The precheck has two tiers with different boundaries:
+
+| Tier | Call site | What is checked | What happens when something is missing |
+|---|---|---|---|
+| `pre` | `1.0` of 01 (**before** switching the source) | 6 hard dependencies: `bash yum rpm systemctl ip curl` | Try installing from the existing source first; if still missing, abort — **never switch the source blindly** |
+| `post` | `1.4` of 01 (**after** switching the source) | 25 required + 4 optional | Complete from the now-ready vault source; required missing → abort, optional missing → warn only |
+
+There is an ordering dependency inside `post`: `dnf` is itself the tool used to install the rest, so when it is missing it is **bootstrapped with `yum` first**, and only after that are the remaining dependencies installed with `dnf` (`dnf` on CentOS 7 comes from the `extras` repository, which the sources written in 1.3 already include).
+
+The command-to-package mapping is not guessed; it is hardcoded by the actual RPM provider: `systemctl`→`systemd`, `ip`→`iproute`, `awk`→`gawk`, `nmcli`→`NetworkManager`, `lsblk`→`util-linux`, `ping`→`iputils`, while `sort/uniq/cut/tr/wc/date/uname/df/du/tee/sha256sum/readlink` all come from `coreutils`.
+
+The installation result **is decided by whether the command really exists**, not by the package manager exit code: after installing, everything is re-checked, and a still-missing required item calls `die`. The whole output is kept in `logs/prereq-install.log`, and the audit log records a `prereq` event.
+
 ---
+
 ## 🚧 Blockers and remediation
 
 Every row of the tables below was actually encountered in measurement and its remediation verified effective; the corresponding remediation is baked into `03b` / `07b` / `11b`, and the driver runs "preupgrade → remediate → re-check" for at most 3 rounds.
@@ -368,6 +386,7 @@ Every key action of every step writes one structured audit event. When something
 | `state` | Every change of `state.env` |
 | `ip_baseline` / `ip_compare` | The pre-upgrade IP baseline and the comparison result |
 | `boot_entry` / `reboot` / `upgrade_staged` | Boot entries, reboot points, upgrade transaction readiness |
+| `prereq` | The base dependency precheck: tier (`pre` / `post`), the package manager actually used, the missing items, the installed packages, and the still-missing required and optional items |
 | `preflight` / `snapshot` | The preflight check results and the rpm snapshots |
 | `failure` / `evidence` / `evidence_missing` | Failures and evidence retention |
 

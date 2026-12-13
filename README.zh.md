@@ -142,7 +142,7 @@ flowchart TD
 | — | `scripts/lib/common.sh` | 公共库：日志、版本探测、leapp 判定、目标版本解析、前置校验、重启 | — |
 | — | `scripts/lib/mirror.sh` | **镜像测速与切换**：按本机实测速度选最快源，失败自动还原 | `state.env` 的 `MIRROR` |
 | — | `scripts/lib/audit.sh` | **审计日志**：结构化事件流、步骤边界、快照与证据留存、时间线汇总 | `audit/audit.log` 等 |
-| 01 | `scripts/01-prepare-centos7.sh` | 基线备份 + 探测镜像可达性 + 换 vault 源 + 装 dnf + 升到 7.9.2009 | `backup/<时间戳>/` |
+| 01 | `scripts/01-prepare-centos7.sh` | **基础依赖预检（缺则安装）** + 基线备份 + 探测镜像可达性 + 换 vault 源 + 升到 7.9.2009 | `backup/<时间戳>/`、`logs/prereq-install.log` |
 | 02 | `scripts/02-prepare-elevate-el7.sh` | 写 ELevate el7 源，装 leapp / leapp-upgrade / leapp-data-rocky | leapp 可用 |
 | 03 | `scripts/03-preupgrade-el7toel8.sh` | 7→8 预检，记录升级前 IP 基线 | `logs/03-preupgrade-el7toel8.out` |
 | 03b | `scripts/03b-fix-blockers-el7toel8.sh` | 卸已移除驱动 / 答确认项 / 移除 EL7 第三方包 | 阻断项清零 |
@@ -239,7 +239,25 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 
 升级到 Rocky 10 后，el9 的 leapp 工具链已经不可用（实测 `leapp --version` 直接报 `importlib StopIteration`，python3.9 解释器也不在了）。但中间跳不能卸，否则下一跳没工具可用。所以清理只放在 13，且 13 的注释里明确写了「`--to 9` 的场景请用 09，不要执行本步的清理」。
 
+### 9. CentOS 7 基础依赖预检：缺了就装，不等某一跳失败再回头查
+
+最小化安装的 CentOS 7 常常缺 `python3` / `dnf` / `grubby`。缺了**不会报错，只会静默降级**——例如 `mirror_switch_rocky` 在没有 `python3` 时只打一条 `log_warn`「保持现有源」就继续往下走，升级事务随后可能在目标用户空间构建阶段抓不到包。所以依赖必须在第一跳开始前补齐，而不是等某一跳失败再回头查。
+
+预检分两档，边界不同：
+
+| 档位 | 调用点 | 检查范围 | 缺失处置 |
+|---|---|---|---|
+| `pre` | 01 的 `1.0`（**换源之前**） | 6 项硬依赖：`bash yum rpm systemctl ip curl` | 先用现有源尝试安装；仍缺即终止，**绝不盲换源** |
+| `post` | 01 的 `1.4`（**换源之后**） | 必需 25 项 + 可选 4 项 | 用已就绪的 vault 源补齐；必需缺失 → 终止，可选缺失 → 仅告警 |
+
+`post` 档里有个先后依赖：`dnf` 本身就是后面装依赖的工具，所以它缺失时**先用 `yum` 引导安装**，装好之后其余依赖才改用 `dnf`（`dnf` 在 CentOS 7 上由 `extras` 仓库提供，1.3 写入的源已包含该仓库）。
+
+包名映射不靠猜，按 RPM 实际提供者写死：`systemctl`→`systemd`、`ip`→`iproute`、`awk`→`gawk`、`nmcli`→`NetworkManager`、`lsblk`→`util-linux`、`ping`→`iputils`，而 `sort/uniq/cut/tr/wc/date/uname/df/du/tee/sha256sum/readlink` 全部来自 `coreutils`。
+
+安装结果**以命令是否真的存在为准**，不信任包管理器退出码：装完再复核一遍，仍缺必需项就 `die`。全程输出留档 `logs/prereq-install.log`，审计写 `prereq` 事件。
+
 ---
+
 ## 🚧 阻断项与处置
 
 下表每一行都是实测遇到并验证处置有效的；对应处置已固化在 `03b` / `07b` / `11b` 里，驱动会做「预检 → 处置 → 复检」最多 3 轮。
@@ -368,6 +386,7 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 | `state` | `state.env` 的每一次变更 |
 | `ip_baseline` / `ip_compare` | 升级前 IP 基线与比对结果 |
 | `boot_entry` / `reboot` / `upgrade_staged` | 引导项、重启点、升级事务就绪 |
+| `prereq` | 基础依赖预检：档位（`pre` / `post`）、实际用的包管理器、缺失项、已装包、仍缺的必需项与可选项 |
 | `preflight` / `snapshot` | 前置校验结果与 rpm 快照 |
 | `failure` / `evidence` / `evidence_missing` | 失败与证据留存 |
 
