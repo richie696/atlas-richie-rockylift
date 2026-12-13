@@ -172,7 +172,7 @@ hop_9to10() {
 # ---- 下一步描述（--status 用）----
 next_action() {
   if leapp_upgrade_staged; then echo "重启进入 leapp 升级环境（事务已就绪）"; return; fi
-  if kernel_reboot_pending; then echo "重启进入新内核（已安装 $(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel | sort -V | tail -1)）"; return; fi
+  if kernel_reboot_pending; then echo "重启进入新内核（已安装 $(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel | sort -V | tail -1)）"; return; fi
   case "$OS_ID:$OS_MAJOR" in
     centos:7) echo "01 换源+升 7.9 → 02/03/03b/04 完成 7→8" ;;
     rocky:8)  echo "06/07/07b/08 完成 8→9" ;;

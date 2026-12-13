@@ -334,7 +334,7 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 
 ## 🐛 本轮修掉的脚本缺陷
 
-审计与真机验证中发现并修掉的 20 处问题。第 1 项最危险——它不报错，只是永远不拦；第 9~20 项是三跳真机跑出来或收尾时暴露的。
+审计与真机验证中发现并修掉的 21 处问题。第 1 项最危险——它不报错，只是永远不拦；第 9~21 项是三跳真机跑出来或收尾时暴露的。
 
 | # | 缺陷 | 后果 | 修法 |
 |---|---|---|---|
@@ -358,6 +358,7 @@ leapp 在升级成功后会清掉升级 initramfs 与对应引导项，所以「
 | 18 | 沿用 #15 的 `ExecStopPost` 自我禁用 | systemd 停掉一个**仍在 activating** 的 oneshot 时照样执行 `ExecStopPost`（真机探针实测 + systemd v257 `service_enter_signal()` 源码：STOP_SIGTERM / STOP_SIGKILL 分支直接 `service_enter_stop_post()`，`service.c` 里没有任何关机豁免）。于是 04/08/12 触发升级事务重启时单元被 disable，**下一次启动不再续跑**，多跳链在第一跳之后就断了 | 单元去掉 `ExecStopPost`；禁用改由驱动显式完成：到达目标大版本并跑完 05/09/13 后 `systemctl disable` 并写 `resume_unit_disabled` 审计事件；失败仍由 `on_exit` 停用；重启路径（`REBOOTING=1`）保持 enabled |
 | 19 | 依赖预检的 `post` 档放在 01 的 `1.4`（`yum update` **之前**），且只用 `command -v dnf` 判断包管理器 | 从 7.9 vault 装上 dnf 后 `command -v dnf` 成功，但 `dnf --version` 直接崩：`ImportError: /lib64/libmodulemd.so.1: undefined symbol: g_log_structured_standard`（本机 glib2 2.54.2，`nm -D --defined-only` 查该符号结果为 0；vault 的 updates 提供 2.56.1-9.el7_9）。预检于是选了一个不可用的包管理器，`01` 整步失败并写下失败标记 | `post` 档挪到 `1.5` 升到 7.9 之后的 `1.6`；新增 `dnf_usable()`（真跑一次 `dnf --version`）作为选包管理器的唯一依据，不可用先 `yum reinstall dnf python2-libdnf libdnf` 修一次，仍不可用则改用 `yum` 并写 `dnf_state=broken` |
 | 20 | 01 的 `1.5` 错误行门禁 `^(Error\|Failed\|错误\|失败)` 会命中良性 locale 警告 | 非交互 SSH 会话里 yum 第一行就是 `Failed to set locale, defaulting to C`，以 `Failed` 开头。真机实测事务退出码 0、日志末行是 `Complete!`、系统已到 7.9.2009、新内核 3.10.0-1160.119.1.el7_9 已装好，却因为这一行整步判失败并写下失败标记 | 先滤掉已知良性行（`grep -v 'Failed to set locale'`），剩下还有命中才 `die`；命中行照旧打印留证 |
+| 21 | `next_action()` 里 `rpm -q --qf` 的格式串漏了 `\n` | 装了多内核时 rpm 把所有内核版本连成一行，`sort -V \| tail -1` 只看到一行，`--status` 的「已安装」显示成 `3.10.0-862.el7.x86_643.10.0-1160.119.1.el7.x86_64`，并原样写进审计的 `decision` 事件 | 格式串补 `\n`（与 `kernel_reboot_pending()` 保持一致） |
 
 ---
 
