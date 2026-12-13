@@ -207,6 +207,14 @@ fi
 [ -f "$FAILED_MARK" ] && die "存在失败标记 $FAILED_MARK：$(tail -1 "$FAILED_MARK")；排查后删除该文件再继续"
 [ -f "$LEAPP_FAILED_MARK" ] && die "leapp 升级事务失败（$LEAPP_FAILED_MARK）：按 README 回滚要点处理"
 
+# ---- 目标版本 CPU 微架构预检（链条起点 fail-fast）----
+# Rocky 9 需要 x86-64-v2、Rocky 10 需要 x86-64-v3，而 leapp 只在对应那一跳的预检里
+# 才判定 —— 硬件不满足时，前面所有跳都会被白跑一遍（真机实测约 2 小时）。
+# 判据与 leapp 的 check_microarchitecture actor 1:1 对齐，详见 common.sh。
+case "$MODE" in
+  run|auto-resume|dry) check_target_cpu "$TARGET_MAJOR" "$MODE" ;;
+esac
+
 # ---- --auto-resume：装续跑单元 ----
 if [ "$MODE" = auto-resume ]; then
   UNIT=/etc/systemd/system/rocky-upgrade-resume.service

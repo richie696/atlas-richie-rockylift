@@ -519,6 +519,81 @@ ensure_prereqs() {
   return 0
 }
 
+# ---- 目标大版本的 CPU 微架构要求：链条起点就 fail-fast ----
+# 【2026-12-13 真机发现，10.20.1.239】
+#   本机是 `QEMU Virtual CPU version 2.5+`，/proc/cpuinfo 里没有 avx2 / bmi1 / bmi2 /
+#   f16c / fma / abm / movbe / xsave。Rocky 10 要求 x86-64-v3，leapp 的
+#   `check_microarchitecture` actor 直接出 inhibitor（Sevity HIGH），
+#   结果链条跑完 7→8、8→9 两跳（真机约 2 小时）才在最后一步停下。
+#   该 actor 没有任何跳过开关：源码只有 `missing_flags -> _inhibit_upgrade`，
+#   没有环境变量、answerfile 或配置分支（读的是目标机实际安装的
+#   /usr/share/leapp-repository/repositories/system_upgrade/common/actors/
+#   checkmicroarchitecture/libraries/checkmicroarchitecture.py，leapp-0.22.0-1.el9）。
+#   强行绕过只会得到一个跑不起来的系统 —— 缺指令集时二进制会 Illegal instruction。
+#
+# 判据与该 actor 1:1 对齐（常量同名同值），绝不自己加严：
+#   X86_64_BASELINE_FLAGS / X86_64_V2_FLAGS / X86_64_V3_FLAGS
+CPU_FLAGS_BASELINE="cmov cx8 fpu fxsr mmx syscall sse sse2"
+CPU_FLAGS_V2="cx16 lahf_lm popcnt pni sse4_1 sse4_2 ssse3"
+CPU_FLAGS_V3="avx2 bmi1 bmi2 f16c fma abm movbe xsave"
+
+cpu_info_flags() {
+  [ -r /proc/cpuinfo ] || return 1
+  awk '/^flags[[:space:]]*:/{ sub(/^flags[[:space:]]*:/, ""); print; exit }' /proc/cpuinfo
+}
+
+cpu_model_name() {
+  [ -r /proc/cpuinfo ] || { echo unknown; return; }
+  awk '/^model name[[:space:]]*:/{ sub(/^model name[[:space:]]*:/, ""); gsub(/^[ \t]+/, ""); print; exit }' /proc/cpuinfo
+}
+
+cpu_missing_flags() {
+  local need="$1" have f missing=""
+  have=" $(cpu_info_flags || true) "
+  for f in $need; do
+    case "$have" in *" $f "*) ;; *) missing="$missing $f" ;; esac
+  done
+  printf '%s' "${missing# }"
+}
+
+# 用法：check_target_cpu <target_major> <mode>
+#   mode=run / auto-resume → 不满足即 die（链条起点就停，不白跑前面的跳）；
+#   mode=dry              → 只告警，不终止。
+#   已到达目标大版本时不做判定（那一跳已经不需要再升）。
+check_target_cpu() {
+  local target="${1:-10}" mode="${2:-run}" level need missing
+  # leapp 只对目标大版本 9 / 10 有微架构要求，其他目标它自己也不检查
+  case "$target" in
+    9)  level="x86-64-v2"; need="$CPU_FLAGS_BASELINE $CPU_FLAGS_V2" ;;
+    10) level="x86-64-v3"; need="$CPU_FLAGS_BASELINE $CPU_FLAGS_V2 $CPU_FLAGS_V3" ;;
+    *)  return 0 ;;
+  esac
+  [ "${OS_MAJOR:-0}" -ge "$target" ] 2>/dev/null && return 0
+  if [ "$(uname -m)" != "x86_64" ]; then
+    log_info "架构 $(uname -m) 不是 x86_64：跳过 CPU 微架构预检（与 leapp 一致）"
+    return 0
+  fi
+  if ! cpu_info_flags >/dev/null 2>&1; then
+    log_warn "读不到 /proc/cpuinfo 的 flags 行：跳过 CPU 微架构预检（交给 leapp 预检判定）"
+    return 0
+  fi
+  missing="$(cpu_missing_flags "$need")"
+  if [ -z "$missing" ]; then
+    audit_event cpu_gate "target=$target" "level=$level" "result=ok" "missing=none"
+    log_info "CPU 满足 Rocky $target 的 $level 要求（$(cpu_model_name)）"
+    return 0
+  fi
+  audit_event cpu_gate "target=$target" "level=$level" "result=blocked" "missing=${missing// /,}" "mode=$mode"
+  log_err "CPU 不满足 Rocky $target 的 $level 要求，缺失标志：$missing"
+  if [ "$mode" = dry ]; then
+    log_warn "[dry-run] 不终止；真实执行时会在链条起点就停下"
+    return 0
+  fi
+  die "目标 Rocky $target 需要 $level，本机 CPU（$(cpu_model_name)）不满足。
+处置：在虚拟化平台把本机 vCPU 型号改为 host-passthrough 或 Haswell 及以上（或换一台满足 $level 的机器）后重跑。
+     leapp 的 check_microarchitecture 没有跳过开关，绕过只会得到一个跑不起来的系统。"
+}
+
 # ---- 审计日志（必须先于 mirror.sh：镜像决策要写审计事件）----
 LIBDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/audit.sh
